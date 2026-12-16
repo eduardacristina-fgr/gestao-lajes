@@ -1669,7 +1669,7 @@ ACT.impCasas = () => pickFile('.xlsx,.xls,.csv', async buf => {
   await bulkWrite(ops, 'Importando casas');
   logA('importou', 'casa', '', n + ' casas por planilha'); toast(n + ' casa(s) importadas ou atualizadas.');
 });
-function pickFile(accept, cb) { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.onchange = async () => { const f = i.files[0]; if (!f) return; window.LAST_ARQ = { nome: f.name, tam: f.size, t: Date.now() }; try { await cb(await f.arrayBuffer(), f); } catch (e) { console.error(e); toast('Não foi possível ler o arquivo: ' + e.message, 'err'); } }; i.click(); }
+function pickFile(accept, cb) { document.querySelectorAll('input.pickf').forEach(x => x.remove()); const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.className = 'pickf'; i.hidden = true; document.body.appendChild(i); i.onchange = async () => { const f = i.files[0]; if (!f) return; window.LAST_ARQ = { nome: f.name, tam: f.size, t: Date.now() }; try { await cb(await f.arrayBuffer(), f); } catch (e) { console.error(e); toast('Não foi possível ler o arquivo: ' + e.message, 'err'); } }; i.click(); }
 async function bulkWrite(ops, title = 'Gravando') {
   if (!ops.length) return;
   modal(title, `<p id="bwt">0 de ${ops.length}</p><div class="bar"><i id="bwb" style="width:0"></i></div><p class="mute small">Não feche a página até terminar.</p>`);
