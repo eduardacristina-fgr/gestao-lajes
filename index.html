@@ -5990,7 +5990,7 @@ const rastTol = str => { const m = String(str || '').replace(',', '.').match(/(\
 const rastSlumpOk = (k, c) => { const t = rastTol(k && k.slumpSol); const v = c && c.slump; if (!t || v == null || v === '') return null; return v >= t[0] && v <= t[1]; };
 const rastDentro = (pt, pts) => { let d = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [xi, yi] = pts[i], [xj, yj] = pts[j]; if (((yi > pt[1]) !== (yj > pt[1])) && (pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi)) d = !d; } return d; };
 function rastRegiaoEm(k, pt) { const casa = S.casa[k.casaId]; const m = rastMapa(casa, k.pav); if (!m) return null; const ar = rastAreas(k).slice().reverse().find(a => rastDentro(pt, rastPtsArr(a.p))); if (ar) return ar.id; const pn = m.paineis.find(p => rastDentro(pt, p.pts)); return pn ? pn.id : null; }
-function rastPintaRegiao(k, id) { const cams = rastCams(k); if (!cams.length) return toast('Cadastre o caminhão (betonada) antes de pintar.', 'err'); if (!cams.find(c => c.n === RAST.cam)) RAST.cam = cams[0].n; const atual = (k.rast || {})[id]; return patch('conc', k.id, { rast: { [id]: atual === RAST.cam ? null : RAST.cam } }).catch(() => { }); }
+function rastPintaRegiao(k, id) { const cams = rastCams(k); if (!cams.length) return toast('Cadastre o caminhão (betonada) antes de pintar.', 'err'); if (!cams.find(c => c.n === RAST.cam)) RAST.cam = cams[0].n; const novo = RAST.modo === 'limpar' ? null : RAST.cam; if (((k.rast || {})[id] || null) === novo) return; return patch('conc', k.id, { rast: { [id]: novo } }).catch(() => { }); }
 const rastClipD = m => [...(m.contorno || []), ...(m.furos || [])].map(pts => 'M' + pts.map(q => q.join(',')).join('L') + 'Z').join(' ');
 const rastClipId = m => 'rclip' + String(m.titulo).replace(/[^A-Za-z0-9]/g, '');
 const rastNaPlanta = (m, pt) => (m.contorno || []).some(c => rastDentro(pt, c)) && !(m.furos || []).some(f => rastDentro(pt, f));
@@ -6050,7 +6050,7 @@ function rastHtml() {
 function rastMapaHtml(casa, k, m, ed) {
   const pinta = k.rast || {}; const cams = rastCams(k); RAST_CK = cams;
   if (cams.length && !cams.find(c => c.n === RAST.cam)) RAST.cam = cams[0].n;
-  const desenha = ed && (RAST.modo === 'ret' || RAST.modo === 'poli' || RAST.modo === 'borr' || (RAST.modo === 'livre' && cams.length)); const clic = ed && RAST.modo === 'pintar' && cams.length; const apaga = ed && RAST.modo === 'apagar';
+  const desenha = ed && (RAST.modo === 'ret' || RAST.modo === 'poli' || RAST.modo === 'borr' || (RAST.modo === 'livre' && cams.length)); const clic = ed && (RAST.modo === 'pintar' || RAST.modo === 'limpar') && cams.length; const apaga = ed && RAST.modo === 'apagar';
   const tracos = rastTracos(k); const porCam = groupBy(tracos, t => t.n); const areas = rastAreas(k);
   const regiao = (id, pts, cls) => { const n = pinta[id]; const c = n ? rastCor(n) : (cls === 'ra' ? '#343a40' : '#1c6fc1'); const [cx, cy] = rastCentro(pts); const act = cls === 'ra' && apaga ? ` data-a="rastDelArea" data-p="${esc(id)}" tabindex="0"` : clic ? ` data-a="rastPint" data-p="${esc(id)}" tabindex="0"` : '';
     return `<g class="${cls}${act ? ' ed' : ''}${cls === 'ra' && apaga ? ' del' : ''}"${act}><polygon points="${rastPts(pts)}" fill="${n ? c : '#ffffff'}" fill-opacity="${n ? 0.55 : 0.01}" stroke="${c}" stroke-width="${n ? 2 : 2.5}"${n ? '' : ' stroke-dasharray="8 5"'}/>${n ? `<text x="${cx}" y="${cy + (cls === 'rp' ? 46 : 10)}" text-anchor="middle" class="rpt">C${n}</text>` : ''}<title>${cls === 'rp' ? 'Painel ' + esc(id) : 'Área delimitada'}${n ? ' · caminhão ' + n : ''}</title></g>`; };
@@ -6072,6 +6072,7 @@ function rastMapaHtml(casa, k, m, ed) {
   return `<div class="rastgrid"><div class="card"><div class="row" style="margin-bottom:8px"><h2 style="margin:0">${esc(casa.ident)} · ${esc(k.pav)}</h2>${k.andamento ? `<span class="chip c-yel">Em andamento desde ${k.ini ? new Date(k.ini).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : br(k.data)}</span>` : ''}<span class="sp"></span><span class="small mute">${esc(m.titulo)}</span></div>
       ${ed ? `<div class="rtool">
         <button class="sm ${RAST.modo === 'pintar' ? 'on' : ''}" data-a="rastModo" data-m="pintar" title="Clique numa área para pintar com o caminhão escolhido">🎨 Pintar</button>
+        <button class="sm ${RAST.modo === 'limpar' ? 'on' : ''}" data-a="rastModo" data-m="limpar" title="Clique numa área pintada para tirar a cor">◻ Tirar cor</button>
         <button class="sm ${RAST.modo === 'livre' ? 'on' : ''}" data-a="rastModo" data-m="livre" title="Pinte à mão, como lápis de cor">✏ Pintura livre</button>
         ${RAST.modo === 'livre' || RAST.modo === 'borr' ? [['Fino', 12], ['Médio', 24], ['Grosso', 44]].map(([l, w]) => `<button class="sm ${RAST.larg === w ? 'on' : ''}" data-a="rastLarg" data-w="${w}" title="Espessura do pincel">${l}</button>`).join('') + `<button class="sm ${RAST.modo === 'borr' ? 'on' : ''}" data-a="rastModo" data-m="borr" ${tracos.length ? '' : 'disabled'} title="Passe sobre a pintura livre para apagar">🧽 Borracha</button><button class="sm" data-a="rastDesf" ${tracos.length ? '' : 'disabled'} title="Apaga o último traço">↶ Desfazer</button>` : ''}
         <button class="sm ${RAST.modo === 'ret' ? 'on' : ''}" data-a="rastModo" data-m="ret" title="Arraste para delimitar uma área retangular">▭ Delimitar retângulo</button>
@@ -6079,11 +6080,12 @@ function rastMapaHtml(casa, k, m, ed) {
         <button class="sm ${RAST.modo === 'apagar' ? 'on' : ''}" data-a="rastModo" data-m="apagar" ${areas.length ? '' : 'disabled'} title="Clique numa área delimitada para excluí-la">✕ Excluir área</button>
         ${RAST.modo === 'poli' ? `<span class="sp"></span><button class="sm pri" data-a="rastPoliOk" ${pol.length >= 3 ? '' : 'disabled'}>Concluir área</button><button class="sm" data-a="rastPoliNao" ${pol.length ? '' : 'disabled'}>Cancelar</button>` : ''}</div>
         <p class="small mute" style="margin:0 0 8px">${{
-          pintar: cams.length ? `Pintando com o <b style="color:${rastCor(RAST.cam)}">caminhão ${RAST.cam}</b>. Clique num painel ou numa área delimitada para pintar; clique de novo para apagar a cor.` : 'Cadastre os caminhões ao lado para poder pintar.',
+          pintar: cams.length ? `Pintando com o <b style="color:${rastCor(RAST.cam)}">caminhão ${RAST.cam}</b>. Clique dentro de um painel ou de uma área delimitada (tracejada) para pintar. Para trocar a cor, escolha outro caminhão e clique de novo.` : 'Cadastre os caminhões ao lado para poder pintar.',
+          limpar: 'Clique numa área ou painel pintado para tirar a cor.',
           livre: cams.length ? `Pinte à mão sobre o mapa com o <b style="color:${rastCor(RAST.cam)}">caminhão ${RAST.cam}</b>, como lápis de cor. Um toque rápido dentro de uma área delimitada ou painel pinta ela inteira.` : 'Cadastre os caminhões ao lado para usar a pintura livre.',
           borr: 'Passe a borracha sobre a pintura livre para apagar os traços que ela tocar.',
-          ret: 'Arraste sobre o mapa para marcar o retângulo concretado: ao soltar ele já fica pintado com o caminhão escolhido. Um toque dentro de uma área pinta a área inteira.',
-          poli: pol.length ? `${pol.length} ponto(s). Continue clicando nos cantos; clique no primeiro ponto (branco) ou em “Concluir área” para fechar: a área já fica pintada.` : 'Clique nos cantos da área concretada, um por um. Ao fechar, a área já fica pintada com o caminhão escolhido.',
+          ret: 'Arraste sobre o mapa para marcar o retângulo concretado. Ao soltar, clique dentro dele para pintar com o caminhão escolhido.',
+          poli: pol.length ? `${pol.length} ponto(s). Continue clicando nos cantos; clique no primeiro ponto (branco) ou em “Concluir área” para fechar; depois clique dentro dela para pintar.` : 'Clique nos cantos da área concretada, um por um. Ao fechar, clique dentro da área para pintar.',
           apagar: 'Clique numa área delimitada (tracejado escuro) para excluí-la. Os painéis do projeto não são excluídos.'
         }[RAST.modo] || ''}</p>` : ''}
       ${svg}
@@ -6177,10 +6179,10 @@ ACT.rastDelArea = async t => {
 async function rastNovaArea(pts, pintar) {
   if (!need('con')) return; const k = S.conc[RAST.conc]; if (!k || !pts || pts.length < 3) return;
   const areas = rastAreas(k); const id = 'a' + uid();
-  RAST.poli = []; const cams = rastCams(k); if (cams.length && !cams.find(c => c.n === RAST.cam)) RAST.cam = cams[0].n; const cor = cams.find(c => c.n === RAST.cam) ? RAST.cam : null;
+  RAST.poli = []; const cams = rastCams(k); if (cams.length && !cams.find(c => c.n === RAST.cam)) RAST.cam = cams[0].n; const cor = pintar && cams.find(c => c.n === RAST.cam) ? RAST.cam : null;
   RAST.modo = 'pintar';
   await patch('conc', k.id, { areas: areas.concat([{ id, p: pts.map(q => q.map(Math.round).join(',')).join(' '), livre: !!pintar }]), ...(cor ? { rast: { [id]: cor } } : {}) });
-  toast(cor ? `Área delimitada e pintada com o caminhão ${cor}. Para trocar, escolha outro caminhão e clique nela.` : 'Área delimitada. Cadastre um caminhão e clique nela para pintar.'); render();
+  toast(cams.length ? `Área delimitada. Agora clique dentro dela para pintar com o caminhão ${RAST.cam}.` : 'Área delimitada. Cadastre um caminhão e clique nela para pintar.'); render();
 }
 /* delimitação: retângulo (arrastar) e polígono (clicar nos cantos) */
 (function () {
