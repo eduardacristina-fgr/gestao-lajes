@@ -6202,6 +6202,7 @@ function rastListaHtml() {
   const rec = L('conc').filter(k => rastMapa(S.casa[k.casaId], k.pav) && (!F.casa || (N('casa', k.casaId) || '').includes(F.casa)) && inPeriod(k.data)).sort((a, b) => (b.andamento ? 1 : 0) - (a.andamento ? 1 : 0) || String(b.data).localeCompare(String(a.data)));
   const pg = pager('rast', rec.length, 30);
   return `<div class="card"><div class="row"><h2 style="margin:0">Concretagens com mapa de rastreabilidade</h2><span class="sp"></span><span class="small mute">${rec.length} concretagem(ns)</span></div>
+  <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><label class="small">Relatório geral do dia <input type="date" id="rastDiaD" value="${esc(RAST.dia || TODAY())}" max="${TODAY()}" data-c="rastDia"></label><button class="pri" data-a="rastPdfDia">⬇ PDF geral do dia</button><span class="small mute">Todas as casas concretadas na data, com os dados de cada caminhão (sem o mapa).</span></div>
   <div class="tbl" style="margin-top:10px"><table class="stack"><thead><tr><th>Data</th><th>Casa</th><th>Laje</th><th>Tipologia</th><th>NF</th><th class="n">Volume (m³)</th><th class="n">Caminhões</th><th>Duração</th><th>Pintura</th><th></th></tr></thead><tbody>
   ${rec.slice(pg.from, pg.to).map(k => { const s = rastStatus(k); return `<tr><td data-l="Data">${br(k.data)}</td><td data-l="Casa">${esc(N('casa', k.casaId))}</td><td data-l="Laje">${esc(k.pav)}</td><td data-l="Tipologia">${esc((S.casa[k.casaId] || {}).tipologia || '')}</td><td data-l="NF">${esc(k.nf || '')}</td><td class="n" data-l="Volume">${nf(k.vReal, 2)}</td><td class="n" data-l="Caminhões">${s.cams || '—'}</td><td data-l="Duração">${k.andamento ? '<span class="mute">em andamento</span>' : (() => { const d = rastDur(k); return d ? `${d.de}–${d.ate} (${d.txt})` : '—'; })()}</td><td data-l="Pintura">${k.andamento ? '<span class="chip c-yel">Em andamento</span> ' : ''}${s.n || s.tr ? `<span class="chip c-ok">Pintado</span>` : `<span class="chip">Não pintado</span>`}</td><td style="white-space:nowrap"><button class="sm" data-a="rastAbrir" data-id="${esc(k.id)}">Abrir</button>${can('con', 'e') ? ` <button class="sm ghost dng" data-a="rastExcl" data-id="${esc(k.id)}" title="Excluir rastreabilidade ou concretagem">🗑</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="9" class="empty">Nenhuma concretagem de casa com mapa cadastrado.</td></tr>'}
   </tbody></table></div>${pg.html}<p class="small mute" style="margin:8px 0 0">Mapas cadastrados: ${Object.values(RAST_MAPAS).map(m => esc(m.titulo)).join(' · ')}.</p></div>`;
@@ -6371,6 +6372,40 @@ function rastSvgExport(k, m) {
     ${m.paineis.map(p => reg(p.id, p.pts, false)).join('')}<g clip-path="url(#cx)">${(() => { const u = rastFillUrl(k, m); return u ? `<image xlink:href="${u}" href="${u}" x="0" y="0" width="${m.w}" height="${m.h}" opacity=".62"/>` : ''; })()}${rastBaldes(k).map(b => `<text x="${b.x}" y="${b.y + 10}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="26" fill="#111" stroke="#fff" stroke-width="6" paint-order="stroke">C${b.n}</text>`).join('')}${rastLinhas(k).map(l => `<polyline points="${l.p}" fill="none" stroke="#212529" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>`).join('')}${areas.map(a => reg(a.id, rastPtsArr(a.p), true)).join('')}
     ${Object.entries(tr).map(([n, ts]) => `<g opacity=".55">${ts.map(t => `<polyline points="${t.p}" fill="none" stroke="${rastCor(+n)}" stroke-width="${t.w || 16}" stroke-linecap="round" stroke-linejoin="round"/>`).join('')}</g>`).join('')}</g></svg>`;
 }
+CHG.rastDia = t => { RAST.dia = t.value; };
+/* PDF geral do dia: todas as concretagens da data, caminhão por caminhão, sem mapa */
+ACT.rastPdfDia = async t => {
+  const dia = ($('#rastDiaD') && $('#rastDiaD').value) || RAST.dia || TODAY(); RAST.dia = dia;
+  const ks = L('conc').filter(k => k.data === dia).sort((a, b) => String(N('casa', a.casaId)).localeCompare(String(N('casa', b.casaId)), 'pt-BR', { numeric: true }) || pavIdx(a.pav) - pavIdx(b.pav));
+  if (!ks.length) return toast('Nenhuma concretagem registrada em ' + br(dia) + '.', 'err');
+  const J = window.jspdf && window.jspdf.jsPDF; if (!J) return toast('A biblioteca de PDF não carregou. Recarregue a página.', 'err');
+  const txt = t.textContent; t.disabled = true; t.textContent = 'Gerando PDF…';
+  try {
+    const doc = new J({ orientation: 'landscape', unit: 'pt', format: 'a4' }); const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(); const M = 30;
+    const emp = (L('emp')[0] || {}).nome || 'Jardins Frankfurt';
+    doc.setFillColor(19, 47, 74); doc.rect(0, 0, W, 46, 'F'); doc.setTextColor(255);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.text('RASTREABILIDADE DO CONCRETO — GERAL DO DIA', M, 29);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.text(`Obra: ${emp}`, W - M, 20, { align: 'right' }); doc.text(`Data: ${br(dia)}`, W - M, 34, { align: 'right' });
+    doc.setTextColor(0);
+    const linhas = [], marca = []; let item = 0, volT = 0, nCam = 0;
+    ks.forEach(k => { const casa = S.casa[k.casaId] || {}; const loc = `Casa ${casa.ident || N('casa', k.casaId)} — laje ${k.pav}`; const cams = rastCams(k);
+      if (!cams.length) { linhas.push([loc, '', 'sem caminhões cadastrados', k.nf || '', k.vReal != null && k.vReal !== '' ? nf(k.vReal, 2) : '', '', '', '', '', '', '', '']); marca.push(null); if (k.vReal) volT += Number(k.vReal) || 0; return; }
+      cams.forEach(c => { item++; nCam++; volT += Number(c.vol) || 0; const tp = rastTempo(c);
+        linhas.push([loc, String(item), c.placa || String(c.n), c.nf || '', c.vol != null && c.vol !== '' ? nf(c.vol, 2) : '', c.lacre || '', rastHmFmt(c.saida), rastHmFmt(c.hora), rastHmFmt(c.iniD), rastHmFmt(c.fimD), c.slump != null && c.slump !== '' ? nf(c.slump, 1) : '', tp != null ? tp + ' min' : '']); marca.push({ k, c }); }); });
+    const lajes = new Set(ks.map(k => k.casaId + k.pav)).size; const casas = new Set(ks.map(k => k.casaId)).size;
+    doc.setFontSize(10); doc.setTextColor(40);
+    doc.text(`${casas} casa(s) · ${lajes} laje(s) concretada(s) · ${nCam} caminhão(ões) · ${nf(volT, 2)} m³${ks.some(k => k.andamento) ? ' · há concretagem ainda em andamento' : ''}`, M, 64);
+    if (doc.autoTable) doc.autoTable({ startY: 74, head: [['Local de aplicação', 'Item', 'Nº caminhão', 'Romaneio / NF', 'Volume (m³)', 'Nº lacre', 'Saída usina', 'Chegada obra', 'Início descarga', 'Término descarga', 'Slump (cm)', 'Tempo total']],
+      body: linhas, foot: [['Total do dia', '', '', '', nf(volT, 2), '', '', '', '', '', '', '']],
+      styles: { fontSize: 8, cellPadding: 3, valign: 'middle' }, headStyles: { fillColor: [19, 47, 74], fontSize: 7.5 }, footStyles: { fillColor: [233, 236, 239], textColor: 20 },
+      margin: { left: M, right: M }, columnStyles: { 0: { cellWidth: 130, fontStyle: 'bold' }, 1: { cellWidth: 28, halign: 'center' }, 4: { halign: 'right' }, 10: { halign: 'right' }, 11: { halign: 'right' } },
+      didParseCell: d => { if (d.section !== 'body') return; const x = marca[d.row.index]; if (!x) return; if (d.column.index === 10 && rastSlumpOk(x.k, x.c) === false) { d.cell.styles.textColor = [201, 42, 42]; d.cell.styles.fontStyle = 'bold'; } if (d.column.index === 11 && (rastTempo(x.c) || 0) > 150) { d.cell.styles.textColor = [201, 42, 42]; d.cell.styles.fontStyle = 'bold'; } } });
+    const np = doc.internal.getNumberOfPages();
+    for (let i = 1; i <= np; i++) { doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(120); doc.text(`Gerado em ${new Date().toLocaleString('pt-BR')} · Gestão de Lajes · ${emp}`, M, H - 14); doc.text(`Página ${i} de ${np}`, W - M, H - 14, { align: 'right' }); }
+    await saveFile(fileSafe(`Rastreabilidade geral ${dia}`) + '.pdf', doc.output('arraybuffer'));
+  } catch (e) { console.error(e); toast('Não foi possível gerar o PDF: ' + (e.message || e), 'err'); }
+  finally { t.disabled = false; t.textContent = txt; }
+};
 ACT.rastPdf = async t => {
   const k = S.conc[RAST.conc]; const casa = k && S.casa[k.casaId]; const m = rastMapa(casa, k && k.pav); if (!m) return;
   const J = window.jspdf && window.jspdf.jsPDF; if (!J) return toast('A biblioteca de PDF não carregou. Recarregue a página.', 'err');
