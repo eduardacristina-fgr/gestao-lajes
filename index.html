@@ -5979,6 +5979,11 @@ const rastMapa = (casa, pav) => casa ? RAST_MAPAS[(casa.tipologia || '') + '|' +
 const rastConcs = (casaId, pav) => L('conc').filter(k => k.casaId === casaId && k.pav === pav).sort((a, b) => String(b.data).localeCompare(String(a.data)));
 const rastCams = k => (k && Array.isArray(k.cam)) ? k.cam.filter(Boolean) : [];
 const rastNfs = k => [...new Set(String((k && k.nf) || '').split(/[\/;,]+|\s+e\s+/).map(x => x.trim()).filter(Boolean))];
+const rastHm = v => { const m = String(v || '').trim().match(/^(\d{1,2})[:h.]?(\d{2})$/); if (!m) return null; const h = +m[1], mi = +m[2]; return h < 24 && mi < 60 ? h * 60 + mi : null; };
+const rastHmFmt = v => { const t = rastHm(v); return t == null ? (v || '') : String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); };
+const rastTempo = c => { const a = rastHm(c.saida), b = rastHm(c.fimD); if (a == null || b == null) return null; return b >= a ? b - a : b + 1440 - a; };
+const rastTol = str => { const m = String(str || '').replace(',', '.').match(/(\d+(?:\.\d+)?)\s*(?:±|\+\/?-|\+-|\+)\s*(\d+(?:\.\d+)?)/); return m ? [+m[1] - +m[2], +m[1] + +m[2]] : null; };
+const rastSlumpOk = (k, c) => { const t = rastTol(k && k.slumpSol); const v = c && c.slump; if (!t || v == null || v === '') return null; return v >= t[0] && v <= t[1]; };
 const rastPts = pts => pts.map(p => p.join(',')).join(' ');
 const rastCentro = pts => { const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]); return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]; };
 function rastStatus(k) {
@@ -6051,7 +6056,7 @@ function rastMapaHtml(casa, k, m, ed) {
   const pint = m.paineis.filter(p => pinta[p.id]).length; const vCam = sum(cams, c => c.vol);
   const camRow = c => { const np = m.paineis.filter(p => pinta[p.id] === c.n).map(p => p.id);
     return `<div class="rcam ${RAST.cam === c.n ? 'on' : ''}"><button class="rsw" data-a="rastSel" data-n="${c.n}" style="background:${rastCor(c.n)}" aria-label="Pintar com o caminhão ${c.n}" title="Pintar com este caminhão">${c.n}</button>
-      <div class="tx"><b>Caminhão ${c.n}</b> · NF ${esc(c.nf || '—')}${c.hora ? ' · ' + esc(c.hora) : ''}<br><span class="small mute">${c.vol != null ? nf(c.vol, 2) + ' m³' : 'volume —'} · slump ${c.slump != null ? nf(c.slump, 1) + ' cm' : '—'}${c.cp ? ' · CP ' + esc(c.cp) : ''}</span><br><span class="small">${(() => { const nt = tracos.filter(t => t.n === c.n).length; const na = areas.filter(x => pinta[x.id] === c.n).length; const a = []; if (np.length) a.push('painéis ' + np.join(', ')); if (na) a.push(na + ' área(s) delimitada(s)'); if (nt) a.push(nt + ' traço(s)'); return a.length ? esc(a.join(' · ')) : '<span class="mute">ainda não pintado</span>'; })()}</span>${c.obs ? `<br><span class="small mute">${esc(c.obs)}</span>` : ''}</div>
+      <div class="tx"><b>Caminhão ${c.n}</b>${c.placa ? ' · ' + esc(c.placa) : ''} · NF ${esc(c.nf || '—')}${c.lacre ? ' · lacre ' + esc(c.lacre) : ''}<br><span class="small mute">${c.vol != null && c.vol !== '' ? nf(c.vol, 2) + ' m³' : 'volume —'} · slump ${c.slump != null && c.slump !== '' ? `<b style="color:${rastSlumpOk(k, c) === false ? 'var(--red)' : 'inherit'}">${nf(c.slump, 1)} cm</b>` : '—'}${c.cp ? ' · CP ' + esc(c.cp) : ''}</span><br><span class="small mute">Usina ${esc(rastHmFmt(c.saida) || '—')} · chegada ${esc(rastHmFmt(c.hora) || '—')} · descarga ${esc(rastHmFmt(c.iniD) || '—')}–${esc(rastHmFmt(c.fimD) || '—')}${rastTempo(c) != null ? ` · <b style="color:${rastTempo(c) > 150 ? 'var(--red)' : 'inherit'}">${rastTempo(c)} min</b>` : ''}</span><br><span class="small">${(() => { const nt = tracos.filter(t => t.n === c.n).length; const na = areas.filter(x => pinta[x.id] === c.n).length; const a = []; if (np.length) a.push('painéis ' + np.join(', ')); if (na) a.push(na + ' área(s) delimitada(s)'); if (nt) a.push(nt + ' traço(s)'); return a.length ? esc(a.join(' · ')) : '<span class="mute">ainda não pintado</span>'; })()}</span>${c.obs ? `<br><span class="small mute">${esc(c.obs)}</span>` : ''}</div>
       ${ed ? `<button class="sm" data-a="rastCam" data-n="${c.n}">Editar</button>` : ''}</div>`; };
   return `<div class="rastgrid"><div class="card"><div class="row" style="margin-bottom:8px"><h2 style="margin:0">${esc(casa.ident)} · ${esc(k.pav)}</h2>${k.andamento ? `<span class="chip c-yel">Em andamento desde ${k.ini ? new Date(k.ini).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : br(k.data)}</span>` : ''}<span class="sp"></span><span class="small mute">${esc(m.titulo)}</span></div>
       ${ed ? `<div class="rtool">
@@ -6077,6 +6082,9 @@ function rastMapaHtml(casa, k, m, ed) {
       ${ed ? '<button class="pri" data-a="rastCam">+ Caminhão</button>' : ''}</div>
       <div class="card"><h3>Resumo</h3><div class="kpis" style="margin:0"><div class="kpi"><span>Áreas pintadas</span><b>${pint + areas.filter(a => pinta[a.id]).length}</b><small>${pint} painel(is) · ${areas.filter(a => pinta[a.id]).length} de ${areas.length} área(s) delimitada(s)</small></div><div class="kpi"><span>Volume dos caminhões</span><b>${nf(vCam, 2)} m³</b><small>concretagem: ${nf(k.vReal, 2)} m³ · previsto ${nf(k.vPrev, 2)} m³</small></div></div>
       <p class="small" style="margin:8px 0 0">Concretagem de ${br(k.data)} · NF ${esc(k.nf || '—')}${k.resp ? ' · ' + esc(k.resp) : ''}</p>
+      <p class="small" style="margin:4px 0 0">FCK de projeto: <b>${k.fck != null && k.fck !== '' ? nf(k.fck, 1) + ' MPa' : '—'}</b> · Slump solicitado: <b>${esc(k.slumpSol || '—')}</b>${ed ? ' <button class="sm ghost" data-a="rastDados">Editar</button>' : ''}</p>
+      ${(() => { const fora = cams.filter(c => rastSlumpOk(k, c) === false).map(c => 'C' + c.n); const lento = cams.filter(c => (rastTempo(c) || 0) > 150).map(c => 'C' + c.n);
+        return (fora.length ? `<p class="small" style="margin:4px 0 0;color:var(--red)">Slump fora do solicitado: ${fora.join(', ')}</p>` : '') + (lento.length ? `<p class="small" style="margin:4px 0 0;color:var(--red)">Mais de 150 min da usina ao fim da descarga: ${lento.join(', ')}</p>` : ''); })()}
       ${ed ? `<div class="row" style="margin-top:8px;gap:6px">${Object.values(pinta).some(Boolean) || tracos.length || areas.length ? '<button class="sm" data-a="rastLimpa">Limpar pintura</button>' : ''}${cams.length || Object.values(pinta).some(Boolean) || areas.length || tracos.length ? `<button class="sm dng" data-a="rastExcl" data-id="${esc(k.id)}">🗑 Excluir rastreabilidade</button>` : ''}</div>` : ''}</div></div></div>`;
 }
 
@@ -6115,12 +6123,17 @@ ACT.rastCam = t => {
     title: old ? 'Caminhão ' + n : 'Novo caminhão (C' + prox + ')',
     data: old ? { ...clone(old), cor: String(rastCorIdx(n)) } : { hora: new Date().toTimeString().slice(0, 5), cor: String((() => { const usadas = cams.map(c => rastCorIdx(c.n)); const livre = RAST_COR.findIndex((_, i) => !usadas.includes(i)); return livre >= 0 ? livre : (prox - 1) % RAST_COR.length; })()) },
     fields: [
-      { k: 'nf', l: 'Nota fiscal / remessa', req: true },
-      { k: 'cor', l: 'Cor da pintura', t: 'sel', req: true, opts: RAST_COR_NOME.map((nm, i) => [String(i), nm]) },
-      { k: 'hora', l: 'Horário de chegada', hint: 'ex.: 08:40' },
+      { k: 'placa', l: 'Nº do caminhão (placa)', hint: 'ex.: EGC-9A16' },
+      { k: 'nf', l: 'Nº do romaneio ou NF', req: true },
       { k: 'vol', l: 'Volume (m³)', t: 'num', step: '0.01' },
-      { k: 'slump', l: 'Slump (cm)', t: 'num', step: '0.5' },
-      { k: 'cp', l: 'Corpos de prova', hint: 'nº ou identificação dos CPs moldados deste caminhão' },
+      { k: 'lacre', l: 'Nº do lacre' },
+      { k: 'saida', l: 'Saída da usina', hint: 'hh:mm' },
+      { k: 'hora', l: 'Chegada na obra', hint: 'hh:mm' },
+      { k: 'iniD', l: 'Início da descarga', hint: 'hh:mm' },
+      { k: 'fimD', l: 'Término da descarga', hint: 'hh:mm' },
+      { k: 'slump', l: 'Resultado do slump (cm)', t: 'num', step: '0.5', hint: k.slumpSol ? 'solicitado: ' + k.slumpSol : '' },
+      { k: 'cor', l: 'Cor da pintura no mapa', t: 'sel', req: true, opts: RAST_COR_NOME.map((nm, i) => [String(i), nm]) },
+      { k: 'cp', l: 'Corpos de prova', hint: 'identificação dos CPs moldados deste caminhão (opcional)' },
       { k: 'obs', l: 'Observações', t: 'area' },
     ],
     del: old ? { t: 'Excluir caminhão', f: async () => {
@@ -6129,6 +6142,8 @@ ACT.rastCam = t => {
       await patch('conc', k.id, { cam: cams.filter(c => c.n !== n), rast: r, trac: rastTracos(k).filter(x => x.n !== n) }); logA('excluiu caminhão da rastreabilidade', 'conc', k.id, `C${n} · NF ${old.nf || ''}`); toast('Caminhão excluído.');
     } } : null,
     onSave: async v => {
+      for (const f of ['saida', 'hora', 'iniD', 'fimD']) { if (v[f] && rastHm(v[f]) == null) return 'Horário inválido em “' + ({ saida: 'Saída da usina', hora: 'Chegada na obra', iniD: 'Início da descarga', fimD: 'Término da descarga' })[f] + '”. Use hh:mm, ex.: 08:34.'; if (v[f]) v[f] = rastHmFmt(v[f]); }
+      if (v.placa) v.placa = v.placa.toUpperCase();
       const novo = { ...(old || {}), ...v, cor: v.cor === '' || v.cor == null ? null : +v.cor, n: old ? n : prox };
       const lista = old ? cams.map(c => c.n === n ? novo : c) : cams.concat([novo]);
       const vivo = k.andamento ? { nf: [...new Set(lista.map(c => c.nf).filter(Boolean))].join(' / '), vReal: sum(lista, c => c.vol) || null } : {};
@@ -6221,26 +6236,49 @@ ACT.rastPdf = async t => {
     const sc = 2; const cv = document.createElement('canvas'); cv.width = m.w * sc; cv.height = m.h * sc; const g = cv.getContext('2d');
     g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(img, 0, 0, cv.width, cv.height);
     const foto = cv.toDataURL('image/jpeg', 0.92);
-    const doc = new J({ orientation: 'portrait', unit: 'pt', format: 'a4' }); const W = doc.internal.pageSize.getWidth(); const M = 36;
-    const emp = (L('emp')[0] || {}).nome || 'Jardins Frankfurt';
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.text('Rastreabilidade do concreto', M, 44);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.text(emp, M, 60);
-    doc.setFontSize(11); doc.setFont('helvetica', 'bold');
-    doc.text(`Casa ${casa.ident}  ·  Laje ${k.pav}  ·  Concretagem ${br(k.data)}`, M, 82);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
-    doc.text(`Tipologia ${casa.tipologia || '—'}${casa.fachada ? '  ·  Fachada ' + casa.fachada : ''}  ·  Planta: ${m.titulo}`, M, 97);
-    doc.text(`NF da concretagem: ${k.nf || '—'}  ·  Volume: ${nf(k.vReal, 2)} m³ (previsto ${nf(k.vPrev, 2)} m³)${k.resp ? '  ·  Responsável: ' + k.resp : ''}`, M, 111);
-    const maxW = W - 2 * M, maxH = 430; let w = maxW, h = w * m.h / m.w; if (h > maxH) { h = maxH; w = h * m.w / m.h; }
-    const x = (W - w) / 2, y = 124; doc.setDrawColor(200); doc.rect(x - 1, y - 1, w + 2, h + 2); doc.addImage(foto, 'JPEG', x, y, w, h);
-    doc.setFontSize(9); doc.setTextColor(80); doc.text(`Legenda: Casa ${casa.ident} · Tipologia ${casa.tipologia || '—'}${casa.fachada ? ' · Fachada ' + casa.fachada : ''} · Laje ${k.pav} · ${m.titulo}`, W / 2, y + h + 14, { align: 'center' }); doc.setTextColor(0);
-    const pinta = k.rast || {}; const areas = rastAreas(k);
-    const rows = rastCams(k).map(c => { const np = m.paineis.filter(p => pinta[p.id] === c.n).map(p => p.id); const na = areas.filter(a => pinta[a.id] === c.n).length;
-      return ['', 'C' + c.n, c.nf || '', c.hora || '', c.vol != null ? nf(c.vol, 2) : '', c.slump != null ? nf(c.slump, 1) : '', c.cp || '', [np.length ? 'painéis ' + np.join(', ') : '', na ? na + ' área(s) delimitada(s)' : ''].filter(Boolean).join(' · ')]; });
-    const cores = rastCams(k).map(c => rastCor(c.n));
-    if (doc.autoTable) doc.autoTable({ startY: y + h + 26, head: [['Cor', 'Caminhão', 'NF', 'Chegada', 'Volume (m³)', 'Slump (cm)', 'Corpos de prova', 'Onde foi aplicado']], body: rows.length ? rows : [['', '—', 'Nenhum caminhão cadastrado', '', '', '', '', '']],
-      styles: { fontSize: 8.5, cellPadding: 3 }, headStyles: { fillColor: [29, 34, 39] }, margin: { left: M, right: M }, columnStyles: { 0: { cellWidth: 26 } },
-      didDrawCell: d => { if (d.section === 'body' && d.column.index === 0 && cores[d.row.index]) { doc.setFillColor(cores[d.row.index]); doc.rect(d.cell.x + 6, d.cell.y + 3, 14, d.cell.height - 6, 'F'); } } });
-    doc.setFontSize(8); doc.setTextColor(120); doc.text('Gerado em ' + new Date().toLocaleString('pt-BR') + ' · Gestão de Lajes', M, doc.internal.pageSize.getHeight() - 20);
+    const doc = new J({ orientation: 'landscape', unit: 'pt', format: 'a4' }); const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(); const M = 30;
+    const emp = (L('emp')[0] || {}).nome || 'Jardins Frankfurt'; const cams = rastCams(k); const pinta = k.rast || {}; const areas = rastAreas(k);
+    const vol = sum(cams, c => c.vol); const nfs = [...new Set(cams.map(c => c.nf).filter(Boolean))].join(' / ') || k.nf || '—';
+    // cabeçalho
+    doc.setFillColor(19, 47, 74); doc.rect(0, 0, W, 46, 'F'); doc.setTextColor(255);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.text('RASTREABILIDADE DO CONCRETO', M, 29);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.text(`Obra: ${emp}`, W - M, 20, { align: 'right' }); doc.text(`Data da concretagem: ${br(k.data)}`, W - M, 34, { align: 'right' });
+    doc.setTextColor(0);
+    // mapa (esquerda)
+    const mx = M, my = 60, mwMax = 430, mhMax = 300; let mw = mwMax, mh = mw * m.h / m.w; if (mh > mhMax) { mh = mhMax; mw = mh * m.w / m.h; }
+    doc.setDrawColor(200); doc.rect(mx - 1, my - 1, mw + 2, mh + 2); doc.addImage(foto, 'JPEG', mx, my, mw, mh);
+    doc.setFontSize(8.5); doc.setTextColor(70);
+    doc.text(`Casa ${casa.ident} · Tipologia ${casa.tipologia || '—'}${casa.fachada ? ' · Fachada ' + casa.fachada : ''} · Laje ${k.pav} · ${m.titulo}`, mx + mw / 2, my + mh + 12, { align: 'center' });
+    // legenda de cores
+    let lx = mx, ly = my + mh + 26; doc.setFontSize(8.5);
+    cams.forEach(c => { const lbl = `C${c.n} · ${c.placa ? c.placa + ' · ' : ''}NF ${c.nf || '—'}`; const w = doc.getTextWidth(lbl) + 22; if (lx + w > mx + mwMax) { lx = mx; ly += 13; } doc.setFillColor(rastCor(c.n)); doc.rect(lx, ly - 7, 9, 9, 'F'); doc.setTextColor(30); doc.text(lbl, lx + 13, ly); lx += w; });
+    // dados (direita)
+    const dx = mx + mwMax + 24, dw = W - M - dx; let dy = my + 4;
+    const linha = (rot, val, destaque) => { doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(110); doc.text(rot.toUpperCase(), dx, dy); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...(destaque ? [201, 42, 42] : [20, 20, 20])); const ls = doc.splitTextToSize(String(val), dw); doc.text(ls, dx, dy + 13); dy += 13 + ls.length * 12 + 7; };
+    linha('Local de aplicação', `Casa ${casa.ident} — laje ${k.pav}`);
+    linha('Tipologia', `${casa.tipologia || '—'}${casa.fachada ? ' · fachada ' + casa.fachada : ''}`);
+    linha('FCK de projeto', k.fck != null && k.fck !== '' ? nf(k.fck, 1) + ' MPa' : '—');
+    linha('Slump solicitado', k.slumpSol || '—');
+    linha('Volume', `${nf(vol || k.vReal, 2)} m³ aplicados · previsto ${nf(k.vPrev, 2)} m³`);
+    linha('Caminhões', `${cams.length}`);
+    linha('Romaneios / NF', nfs);
+    if (k.resp) linha('Responsável', k.resp);
+    const fora = cams.filter(c => rastSlumpOk(k, c) === false).map(c => 'C' + c.n); const lento = cams.filter(c => (rastTempo(c) || 0) > 150).map(c => 'C' + c.n);
+    if (fora.length) linha('Slump fora do solicitado', fora.join(', '), true);
+    if (lento.length) linha('Acima de 150 min (usina → fim da descarga)', lento.join(', '), true);
+    // tabela dos caminhões
+    const rows = cams.map(c => { const np = m.paineis.filter(p => pinta[p.id] === c.n).map(p => p.id); const na = areas.filter(a => pinta[a.id] === c.n).length; const tp = rastTempo(c);
+      return ['', String(c.n), c.placa || '', c.nf || '', c.vol != null && c.vol !== '' ? nf(c.vol, 2) : '', c.lacre || '', rastHmFmt(c.saida), rastHmFmt(c.hora), rastHmFmt(c.iniD), rastHmFmt(c.fimD), c.slump != null && c.slump !== '' ? nf(c.slump, 1) : '', tp != null ? tp + ' min' : '', [np.length ? 'painéis ' + np.join(', ') : '', na ? na + ' área(s) pintada(s)' : ''].filter(Boolean).join(' · ') + (c.cp ? (np.length || na ? ' · ' : '') + 'CP ' + c.cp : '')]; });
+    const tabY = Math.max(ly + 16, dy + 4);
+    if (doc.autoTable) doc.autoTable({ startY: tabY, head: [['Cor', 'Item', 'Nº caminhão', 'Romaneio / NF', 'Volume (m³)', 'Nº lacre', 'Saída usina', 'Chegada obra', 'Início descarga', 'Término descarga', 'Slump (cm)', 'Tempo total', 'Onde foi aplicado']],
+      body: rows.length ? rows : [['', '', 'Nenhum caminhão cadastrado', '', '', '', '', '', '', '', '', '', '']],
+      foot: rows.length ? [['', '', 'Total', '', nf(vol, 2), '', '', '', '', '', '', '', '']] : undefined,
+      styles: { fontSize: 8, cellPadding: 3, valign: 'middle' }, headStyles: { fillColor: [19, 47, 74], fontSize: 7.5 }, footStyles: { fillColor: [233, 236, 239], textColor: 20 },
+      margin: { left: M, right: M }, columnStyles: { 0: { cellWidth: 22 }, 1: { cellWidth: 26, halign: 'center' }, 4: { halign: 'right' }, 10: { halign: 'right' }, 11: { halign: 'right' }, 12: { cellWidth: 150 } },
+      didParseCell: d => { if (d.section !== 'body') return; const c = cams[d.row.index]; if (!c) return; if (d.column.index === 10 && rastSlumpOk(k, c) === false) { d.cell.styles.textColor = [201, 42, 42]; d.cell.styles.fontStyle = 'bold'; } if (d.column.index === 11 && (rastTempo(c) || 0) > 150) { d.cell.styles.textColor = [201, 42, 42]; d.cell.styles.fontStyle = 'bold'; } },
+      didDrawCell: d => { if (d.section === 'body' && d.column.index === 0 && cams[d.row.index]) { doc.setFillColor(rastCor(cams[d.row.index].n)); doc.rect(d.cell.x + 5, d.cell.y + 3, 12, d.cell.height - 6, 'F'); } } });
+    const np = doc.internal.getNumberOfPages();
+    for (let i = 1; i <= np; i++) { doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(120); doc.text(`Gerado em ${new Date().toLocaleString('pt-BR')} · Gestão de Lajes · ${emp}`, M, H - 14); doc.text(`Página ${i} de ${np}`, W - M, H - 14, { align: 'right' }); }
     await saveFile(fileSafe(`Rastreabilidade ${casa.ident} ${k.pav} ${k.data || ''}`) + '.pdf', doc.output('arraybuffer'));
   } catch (e) { console.error(e); toast('Não foi possível gerar o PDF: ' + (e.message || e), 'err'); }
   finally { t.disabled = false; t.textContent = txt; }
@@ -6253,7 +6291,8 @@ ACT.rastIni = async () => {
   if (S.conc[id] && !S.conc[id].del) { RAST.conc = id; render(); return toast('Já existe concretagem desta laje hoje. Abrindo.'); }
   const ok = await confirmBox('Iniciar concretagem', `Iniciar agora a concretagem da casa <b>${esc(casa.ident)}</b>, laje <b>${esc(RAST.pav)}</b> (${esc(casa.tipologia || '')})?<br>Registre cada caminhão quando chegar e pinte a área que ele concretou. No final, clique em <b>Encerrar concretagem</b>.`, 'Iniciar'); if (!ok) return;
   const quem = (ST.names && ST.names[ST.me]) || '';
-  const o = { id, casaId: casa.id, pav: RAST.pav, data, tipo: 'LAJE', vPrev: (casa.vol || {})[RAST.pav] ?? null, vReal: null, nf: '', obs: '', resp: quem, andamento: true, ini: Date.now(), cam: [], rast: {}, areas: [] };
+  const ult = L('conc').filter(x => x.fck || x.slumpSol).sort((a, b) => String(b.data).localeCompare(String(a.data)))[0] || {};
+  const o = { fck: ult.fck ?? null, slumpSol: ult.slumpSol || '', id, casaId: casa.id, pav: RAST.pav, data, tipo: 'LAJE', vPrev: (casa.vol || {})[RAST.pav] ?? null, vReal: null, nf: '', obs: '', resp: quem, andamento: true, ini: Date.now(), cam: [], rast: {}, areas: [] };
   await put('conc', o); logA('iniciou concretagem', 'conc', id, `${casa.ident} ${RAST.pav}`);
   RAST.conc = id; RAST.modo = 'pintar'; toast('Concretagem iniciada. Cadastre o primeiro caminhão.'); render();
   setTimeout(() => ACT.rastCam({ dataset: {} }), 150);
@@ -6325,6 +6364,15 @@ ACT.rastCancela = async () => {
   await patch('conc', k.id, { del: true, andamento: false, delJust: motivo, delT: Date.now(), delU: ST.me || 'local' });
   logA('cancelou concretagem', 'conc', k.id, `${N('casa', k.casaId)} ${k.pav} — ${motivo}`);
   RAST.conc = ''; toast('Concretagem cancelada.'); render();
+};
+
+ACT.rastDados = () => {
+  if (!need('con')) return; const k = S.conc[RAST.conc]; if (!k) return;
+  const ult = L('conc').filter(x => x.id !== k.id && (x.fck || x.slumpSol)).sort((a, b) => String(b.data).localeCompare(String(a.data)))[0] || {};
+  openForm({ title: 'Dados da concretagem — ' + N('casa', k.casaId) + ' ' + k.pav,
+    data: { fck: k.fck ?? ult.fck ?? '', slumpSol: k.slumpSol || ult.slumpSol || '', resp: k.resp || '' },
+    fields: [{ k: 'fck', l: 'FCK de projeto (MPa)', t: 'num', step: '0.5' }, { k: 'slumpSol', l: 'Slump solicitado', hint: 'ex.: 12 ± 2' }, { k: 'resp', l: 'Responsável' }],
+    onSave: async v => { await patch('conc', k.id, v); logA('alterou dados da rastreabilidade', 'conc', k.id, `FCK ${v.fck ?? ''} · slump ${v.slumpSol || ''}`); toast('Dados salvos.'); } });
 };
 
 </script>
