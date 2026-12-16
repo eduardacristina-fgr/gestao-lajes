@@ -6019,6 +6019,14 @@ const rastCor = n => RAST_COR[rastCorIdx(n)];
 const rastVar = casa => (casa && casa.tipologia === 'TR3Q2S' && /^FC[01]$/i.test(String(casa.fachada || '').trim())) ? '|FCX' : '';
 const rastMapa = (casa, pav) => casa ? RAST_MAPAS[(casa.tipologia || '') + '|' + pav + rastVar(casa)] || RAST_MAPAS[(casa.tipologia || '') + '|' + pav] || null : null;
 const rastConcs = (casaId, pav) => L('conc').filter(k => k.casaId === casaId && k.pav === pav).sort((a, b) => String(b.data).localeCompare(String(a.data)));
+/* duração da concretagem: início e término registrados nos botões (ou, nas antigas, 1ª chegada/início de descarga e último fim de descarga dos caminhões) */
+function rastDur(k) {
+  if (!k) return null; const hm = ts => new Date(ts).toTimeString().slice(0, 5);
+  let de = k.ini ? hm(k.ini) : null, ate = k.fim ? hm(k.fim) : null, min = k.ini && k.fim ? Math.round((k.fim - k.ini) / 60000) : null;
+  if (min == null) { const cs = rastCams(k); const a = cs.map(c => rastHm(c.hora) ?? rastHm(c.iniD)).filter(v => v != null), b = cs.map(c => rastHm(c.fimD)).filter(v => v != null);
+    if (!a.length || !b.length) return null; const i = Math.min(...a), f = Math.max(...b); min = f >= i ? f - i : f + 1440 - i; de = rastHmFmt(String(Math.floor(i / 60)).padStart(2, '0') + ':' + String(i % 60).padStart(2, '0')); ate = rastHmFmt(String(Math.floor(f / 60)).padStart(2, '0') + ':' + String(f % 60).padStart(2, '0')); }
+  if (min == null || min < 0) return null; return { de, ate, min, txt: Math.floor(min / 60) + 'h' + String(min % 60).padStart(2, '0') };
+}
 const rastCams = k => (k && Array.isArray(k.cam)) ? k.cam.filter(Boolean) : [];
 const rastNfs = k => [...new Set(String((k && k.nf) || '').split(/[\/;,]+|\s+e\s+/).map(x => x.trim()).filter(Boolean))];
 const rastHm = v => { const m = String(v || '').trim().match(/^(\d{1,2})[:h.]?(\d{2})$/); if (!m) return null; const h = +m[1], mi = +m[2]; return h < 24 && mi < 60 ? h * 60 + mi : null; };
@@ -6040,6 +6048,10 @@ function rastParedes(k, m) {
   g.strokeStyle = '#000'; g.lineJoin = 'round'; g.lineCap = 'round';
   g.lineWidth = 3; m.paineis.forEach(p => g.stroke(new Path2D('M' + p.pts.map(q => q.join(',')).join('L') + 'Z')));
   g.lineWidth = 5; rastLinhas(k).forEach(l => { const pts = rastPtsArr(l.p); if (pts.length < 2) return; g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); pts.slice(1).forEach(q => g.lineTo(q[0], q[1])); g.stroke(); });
+  /* traços do pincel (pintura livre) também viram parede: contornou com o pincel, o clique dentro preenche; se as pontas ficaram perto, fecha o contorno */
+  rastTracos(k).forEach(t => { const pts = rastPtsArr(t.p); if (pts.length < 2) return; g.lineWidth = Math.max(4, Number(t.w) || 16); g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); pts.slice(1).forEach(q => g.lineTo(q[0], q[1]));
+    const xs = pts.map(q => q[0]), ys = pts.map(q => q[1]); const diag = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)); const a = pts[0], b = pts[pts.length - 1];
+    if (pts.length > 4 && Math.hypot(a[0] - b[0], a[1] - b[1]) < Math.max(40, diag * 0.35)) g.closePath(); g.stroke(); });
   const d = g.getImageData(0, 0, m.w, m.h).data; const W = new Uint8Array(m.w * m.h); for (let i = 0; i < W.length; i++) W[i] = d[i * 4] < 128 ? 1 : 0; return W;
 }
 function rastFlood(W, w, h, x, y) {
@@ -6052,7 +6064,7 @@ function rastFlood(W, w, h, x, y) {
 let RAST_FILL = { key: '', url: '' };
 function rastFillUrl(k, m) {
   const b = rastBaldes(k); if (!b.length) return '';
-  const key = k.id + '|' + m.titulo + '|' + JSON.stringify(rastLinhas(k)) + '|' + JSON.stringify(b) + '|' + JSON.stringify(rastCams(k).map(c => [c.n, c.cor]));
+  const key = k.id + '|' + m.titulo + '|' + JSON.stringify(rastLinhas(k)) + '|' + JSON.stringify(rastTracos(k).map(t => [t.w, t.p])) + '|' + JSON.stringify(b) + '|' + JSON.stringify(rastCams(k).map(c => [c.n, c.cor]));
   if (RAST_FILL.key === key) return RAST_FILL.url;
   const W = rastParedes(k, m); const cv = document.createElement('canvas'); cv.width = m.w; cv.height = m.h; const g = cv.getContext('2d'); const img = g.createImageData(m.w, m.h);
   b.forEach(sd => { const M = rastFlood(W, m.w, m.h, sd.x, sd.y); if (!M) return; const hx = rastCor(sd.n).replace('#', ''); const r = parseInt(hx.slice(0, 2), 16), gg = parseInt(hx.slice(2, 4), 16), bb = parseInt(hx.slice(4, 6), 16);
@@ -6152,22 +6164,19 @@ function rastMapaHtml(casa, k, m, ed) {
     return `<div class="rcam ${RAST.cam === c.n ? 'on' : ''}"><button class="rsw" data-a="rastSel" data-n="${c.n}" style="background:${rastCor(c.n)}" aria-label="Pintar com o caminhão ${c.n}" title="Pintar com este caminhão">${c.n}</button>
       <div class="tx"><b>Caminhão ${c.n}</b>${c.placa ? ' · ' + esc(c.placa) : ''} · NF ${esc(c.nf || '—')}${c.lacre ? ' · lacre ' + esc(c.lacre) : ''}<br><span class="small mute">${c.vol != null && c.vol !== '' ? nf(c.vol, 2) + ' m³' : 'volume —'} · slump ${c.slump != null && c.slump !== '' ? `<b style="color:${rastSlumpOk(k, c) === false ? 'var(--red)' : 'inherit'}">${nf(c.slump, 1)} cm</b>` : '—'}${c.cp ? ' · CP ' + esc(c.cp) : ''}</span><br><span class="small mute">Usina ${esc(rastHmFmt(c.saida) || '—')} · chegada ${esc(rastHmFmt(c.hora) || '—')} · descarga ${esc(rastHmFmt(c.iniD) || '—')}–${esc(rastHmFmt(c.fimD) || '—')}${rastTempo(c) != null ? ` · <b style="color:${rastTempo(c) > 150 ? 'var(--red)' : 'inherit'}">${rastTempo(c)} min</b>` : ''}</span><br><span class="small">${(() => { const nt = tracos.filter(t => t.n === c.n).length; const na = areas.filter(x => pinta[x.id] === c.n).length + rastBaldes(k).filter(b => b.n === c.n).length; const a = []; if (np.length) a.push('painéis ' + np.join(', ')); if (na) a.push(na + ' vão(s) pintado(s)'); if (nt) a.push(nt + ' traço(s)'); return a.length ? esc(a.join(' · ')) : '<span class="mute">ainda não pintado</span>'; })()}</span>${c.obs ? `<br><span class="small mute">${esc(c.obs)}</span>` : ''}</div>
       ${ed ? `<button class="sm" data-a="rastCam" data-n="${c.n}">Editar</button>` : ''}</div>`; };
-  return `<div class="rastgrid"><div class="card"><div class="row" style="margin-bottom:8px"><h2 style="margin:0">${esc(casa.ident)} · ${esc(k.pav)}</h2>${k.andamento ? `<span class="chip c-yel">Em andamento desde ${k.ini ? new Date(k.ini).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : br(k.data)}</span>` : ''}<span class="sp"></span><span class="small mute">${esc(m.titulo)}</span></div>
+  return `<div class="rastgrid"><div class="card"><div class="row" style="margin-bottom:8px"><h2 style="margin:0">${esc(casa.ident)} · ${esc(k.pav)}</h2>${k.andamento ? `<span class="chip c-yel">Em andamento desde ${k.ini ? new Date(k.ini).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : br(k.data)}</span>` : (() => { const d = rastDur(k); return d ? `<span class="chip c-ok" title="Início e término da concretagem">⏱ ${d.de} → ${d.ate} · duração ${d.txt}</span>` : ''; })()}<span class="sp"></span><span class="small mute">${esc(m.titulo)}</span></div>
       ${ed ? `<div class="rtool">
         <button class="sm ${RAST.modo === 'pintar' ? 'on' : ''}" data-a="rastModo" data-m="pintar" title="Clique numa área para pintar com o caminhão escolhido">🎨 Pintar</button>
         <button class="sm ${RAST.modo === 'limpar' ? 'on' : ''}" data-a="rastModo" data-m="limpar" title="Clique numa área pintada para tirar a cor">◻ Tirar cor</button>
         <button class="sm ${RAST.modo === 'livre' ? 'on' : ''}" data-a="rastModo" data-m="livre" title="Pinte à mão, como lápis de cor">✏ Pintura livre</button>
         ${RAST.modo === 'livre' || RAST.modo === 'borr' ? [['Fino', 12], ['Médio', 24], ['Grosso', 44]].map(([l, w]) => `<button class="sm ${RAST.larg === w ? 'on' : ''}" data-a="rastLarg" data-w="${w}" title="Espessura do pincel">${l}</button>`).join('') + `<button class="sm ${RAST.modo === 'borr' ? 'on' : ''}" data-a="rastModo" data-m="borr" ${tracos.length || rastLinhas(k).length ? '' : 'disabled'} title="Passe sobre a pintura livre para apagar">🧽 Borracha</button><button class="sm" data-a="rastDesf" ${tracos.length ? '' : 'disabled'} title="Apaga o último traço">↶ Desfazer</button>` : ''}
-        <button class="sm ${RAST.modo === 'linha' ? 'on' : ''}" data-a="rastModo" data-m="linha" title="Risque à mão livre onde um caminhão terminou e outro começou; depois clique no vão para pintar">✏ Delimitar</button>
-        ${RAST.modo === 'linha' ? `<button class="sm" data-a="rastDesfLinha" ${rastLinhas(k).length ? '' : 'disabled'} title="Apaga o último traço de delimitação">↶ Desfazer traço</button>` : ''}
         <button class="sm ${RAST.modo === 'ret' ? 'on' : ''}" data-a="rastModo" data-m="ret" title="Arraste para delimitar uma área retangular">▭ Delimitar retângulo</button>
-        <button class="sm ${RAST.modo === 'poli' ? 'on' : ''}" data-a="rastModo" data-m="poli" title="Clique nos cantos para delimitar uma área de qualquer formato">⬠ Delimitar por pontos</button>
         <button class="sm ${RAST.modo === 'apagar' ? 'on' : ''}" data-a="rastModo" data-m="apagar" ${areas.length ? '' : 'disabled'} title="Clique numa área delimitada para excluí-la">✕ Excluir área</button>
         ${RAST.modo === 'poli' ? `<span class="sp"></span><button class="sm pri" data-a="rastPoliOk" ${pol.length >= 3 ? '' : 'disabled'}>Concluir área</button><button class="sm" data-a="rastPoliNao" ${pol.length ? '' : 'disabled'}>Cancelar</button>` : ''}</div>
         <p class="small mute" style="margin:0 0 8px">${{
           pintar: cams.length ? `Pintando com o <b style="color:${rastCor(RAST.cam)}">caminhão ${RAST.cam}</b>. Clique dentro de um vão: ele é preenchido até as bordas da laje, as divisões dos painéis e os traços de delimitação. Para trocar a cor, escolha outro caminhão e clique de novo.` : 'Cadastre os caminhões ao lado para poder pintar.',
           limpar: 'Clique num vão pintado para tirar a cor.',
-          livre: cams.length ? `Pinte à mão sobre o mapa com o <b style="color:${rastCor(RAST.cam)}">caminhão ${RAST.cam}</b>, como lápis de cor. Um toque rápido dentro de uma área delimitada ou painel pinta ela inteira.` : 'Cadastre os caminhões ao lado para usar a pintura livre.',
+          livre: cams.length ? `Pinte à mão sobre o mapa com o <b style="color:${rastCor(RAST.cam)}">caminhão ${RAST.cam}</b>, como lápis de cor. <b>Para preencher:</b> contorne a área com o pincel e depois dê um toque no meio dela — o espaço dentro do traço é pintado sozinho com a cor do caminhão (o traço do pincel, as bordas da laje e as divisões dos painéis seguram a tinta).` : 'Cadastre os caminhões ao lado para usar a pintura livre.',
           borr: 'Passe a borracha sobre a pintura livre ou os traços de delimitação para apagar o que ela tocar.',
           linha: 'Contorne com o dedo ou o mouse a área de um caminhão. Ao soltar, o traço fecha sozinho (o fim liga no início). Depois clique dentro ou fora do traço: o vão é preenchido até a linha mais próxima, como o balde de tinta.',
           ret: 'Arraste sobre o mapa para marcar o retângulo concretado. Ao soltar, clique dentro dele para pintar com o caminhão escolhido.',
@@ -6193,8 +6202,8 @@ function rastListaHtml() {
   const rec = L('conc').filter(k => rastMapa(S.casa[k.casaId], k.pav) && (!F.casa || (N('casa', k.casaId) || '').includes(F.casa)) && inPeriod(k.data)).sort((a, b) => (b.andamento ? 1 : 0) - (a.andamento ? 1 : 0) || String(b.data).localeCompare(String(a.data)));
   const pg = pager('rast', rec.length, 30);
   return `<div class="card"><div class="row"><h2 style="margin:0">Concretagens com mapa de rastreabilidade</h2><span class="sp"></span><span class="small mute">${rec.length} concretagem(ns)</span></div>
-  <div class="tbl" style="margin-top:10px"><table class="stack"><thead><tr><th>Data</th><th>Casa</th><th>Laje</th><th>Tipologia</th><th>NF</th><th class="n">Volume (m³)</th><th class="n">Caminhões</th><th>Pintura</th><th></th></tr></thead><tbody>
-  ${rec.slice(pg.from, pg.to).map(k => { const s = rastStatus(k); return `<tr><td data-l="Data">${br(k.data)}</td><td data-l="Casa">${esc(N('casa', k.casaId))}</td><td data-l="Laje">${esc(k.pav)}</td><td data-l="Tipologia">${esc((S.casa[k.casaId] || {}).tipologia || '')}</td><td data-l="NF">${esc(k.nf || '')}</td><td class="n" data-l="Volume">${nf(k.vReal, 2)}</td><td class="n" data-l="Caminhões">${s.cams || '—'}</td><td data-l="Pintura">${k.andamento ? '<span class="chip c-yel">Em andamento</span> ' : ''}${s.n || s.tr ? `<span class="chip c-ok">Pintado</span>` : `<span class="chip">Não pintado</span>`}</td><td style="white-space:nowrap"><button class="sm" data-a="rastAbrir" data-id="${esc(k.id)}">Abrir</button>${can('con', 'e') ? ` <button class="sm ghost dng" data-a="rastExcl" data-id="${esc(k.id)}" title="Excluir rastreabilidade ou concretagem">🗑</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="9" class="empty">Nenhuma concretagem de casa com mapa cadastrado.</td></tr>'}
+  <div class="tbl" style="margin-top:10px"><table class="stack"><thead><tr><th>Data</th><th>Casa</th><th>Laje</th><th>Tipologia</th><th>NF</th><th class="n">Volume (m³)</th><th class="n">Caminhões</th><th>Duração</th><th>Pintura</th><th></th></tr></thead><tbody>
+  ${rec.slice(pg.from, pg.to).map(k => { const s = rastStatus(k); return `<tr><td data-l="Data">${br(k.data)}</td><td data-l="Casa">${esc(N('casa', k.casaId))}</td><td data-l="Laje">${esc(k.pav)}</td><td data-l="Tipologia">${esc((S.casa[k.casaId] || {}).tipologia || '')}</td><td data-l="NF">${esc(k.nf || '')}</td><td class="n" data-l="Volume">${nf(k.vReal, 2)}</td><td class="n" data-l="Caminhões">${s.cams || '—'}</td><td data-l="Duração">${k.andamento ? '<span class="mute">em andamento</span>' : (() => { const d = rastDur(k); return d ? `${d.de}–${d.ate} (${d.txt})` : '—'; })()}</td><td data-l="Pintura">${k.andamento ? '<span class="chip c-yel">Em andamento</span> ' : ''}${s.n || s.tr ? `<span class="chip c-ok">Pintado</span>` : `<span class="chip">Não pintado</span>`}</td><td style="white-space:nowrap"><button class="sm" data-a="rastAbrir" data-id="${esc(k.id)}">Abrir</button>${can('con', 'e') ? ` <button class="sm ghost dng" data-a="rastExcl" data-id="${esc(k.id)}" title="Excluir rastreabilidade ou concretagem">🗑</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="9" class="empty">Nenhuma concretagem de casa com mapa cadastrado.</td></tr>'}
   </tbody></table></div>${pg.html}<p class="small mute" style="margin:8px 0 0">Mapas cadastrados: ${Object.values(RAST_MAPAS).map(m => esc(m.titulo)).join(' · ')}.</p></div>`;
 }
 
@@ -6377,7 +6386,7 @@ ACT.rastPdf = async t => {
     // cabeçalho
     doc.setFillColor(19, 47, 74); doc.rect(0, 0, W, 46, 'F'); doc.setTextColor(255);
     doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.text('RASTREABILIDADE DO CONCRETO', M, 29);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.text(`Obra: ${emp}`, W - M, 20, { align: 'right' }); doc.text(`Data da concretagem: ${br(k.data)}`, W - M, 34, { align: 'right' });
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.text(`Obra: ${emp}`, W - M, 20, { align: 'right' }); { const d = rastDur(k); doc.text(`Data da concretagem: ${br(k.data)}${d ? ` · ${d.de} às ${d.ate} (duração ${d.txt})` : ''}`, W - M, 34, { align: 'right' }); }
     doc.setTextColor(0);
     // mapa (esquerda)
     const mx = M, my = 60, mwMax = 430, mhMax = 300; let mw = mwMax, mh = mw * m.h / m.w; if (mh > mhMax) { mh = mhMax; mw = mh * m.w / m.h; }
@@ -6392,6 +6401,7 @@ ACT.rastPdf = async t => {
     const linha = (rot, val, destaque) => { doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(110); doc.text(rot.toUpperCase(), dx, dy); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...(destaque ? [201, 42, 42] : [20, 20, 20])); const ls = doc.splitTextToSize(String(val), dw); doc.text(ls, dx, dy + 13); dy += 13 + ls.length * 12 + 7; };
     linha('Local de aplicação', `Casa ${casa.ident} — laje ${k.pav}`);
     linha('Tipologia', `${casa.tipologia || '—'}${casa.fachada ? ' · fachada ' + casa.fachada : ''}`);
+    { const d = rastDur(k); linha('Horário da concretagem', d ? `${d.de} às ${d.ate} — duração ${d.txt}` : (k.andamento ? 'em andamento' : '—')); }
     linha('FCK de projeto', k.fck != null && k.fck !== '' ? nf(k.fck, 1) + ' MPa' : '—');
     linha('Slump solicitado', k.slumpSol || '—');
     linha('Volume', `${k.vReal != null && k.vReal !== '' ? nf(k.vReal, 2) + ' m³ utilizados' : (k.andamento ? 'a informar (em andamento)' : '—')} · previsto ${nf(k.vPrev, 2)} m³`);
