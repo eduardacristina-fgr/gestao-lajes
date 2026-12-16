@@ -6430,14 +6430,16 @@ ACT.rastFim = async () => {
   const orig = concForm;
   window.concForm = function (id, preset) {
     if (id) return orig.apply(this, arguments);
-    const antes = new Set(Object.keys(S.conc || {}));
+    const antes = {}; Object.values(S.conc || {}).forEach(k => { if (k && k.id) antes[k.id] = (k.del ? 'x' : '') + (k._t || 0); });
     const r = orig.apply(this, arguments);
     const t0 = Date.now();
     const vigia = setInterval(() => {
       const aberto = !$('#modal').hidden;
       if (aberto && Date.now() - t0 < 30 * 60e3) return;
       clearInterval(vigia);
-      const novo = Object.values(S.conc || {}).find(k => k && !antes.has(k.id) && !k.del);
+      /* nova = id que não existia, ou que existia excluído (mesma casa/pav/data reaproveita o id) e foi regravado agora */
+      const novo = Object.values(S.conc || {}).filter(k => k && k.id && !k.del && (!(k.id in antes) || (String(antes[k.id]).startsWith('x') && (k._t || 0) >= t0 - 1000)))
+        .sort((a, b) => (b._t || 0) - (a._t || 0))[0];
       if (!novo) return;
       const casa = S.casa[novo.casaId];
       if (!rastMapa(casa, novo.pav)) { toast(`Concretagem salva. A tipologia ${(casa && casa.tipologia) || ''} ainda não tem mapa de rastreabilidade.`); return; }
@@ -6524,7 +6526,6 @@ function rastPendencias(k) {
   });
 })();
 ACT.rastDesfLinha = () => { if (!need('con')) return; const k = S.conc[RAST.conc]; if (!k) return; const l = rastLinhas(k); if (!l.length) return; patch('conc', k.id, { linhas: l.slice(0, -1) }).catch(() => { }); };
-
 </script>
 <script>boot();
 </script>
