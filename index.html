@@ -5348,6 +5348,612 @@ ACT.pontoPdf = async () => { const P = pontoOk(); if (!P) return; const J = wind
   await saveFile(fileSafe(`Folha de ponto ${P.de} a ${P.ate}`) + '.pdf', doc.output('arraybuffer')); logA('exportou folha de ponto (PDF)', 'diario', '', `${P.de} a ${P.ate}`); };
 
 </script>
+<script>/* =====================================================================
+   APURAÇÃO DE MEDIÇÕES PELO HISTÓRICO DE FVS DO MOBUSS
+   Base 1 — dados do Mobuss (não editados à mão):
+     mbf  uma linha por formulário realizado (FVS), chave de origem única
+     mbi  histórico das importações (arquivo, data, quem, contagens)
+   Base 2 — acompanhamento (nunca apagado por importação):
+     mbm  medições (período de apuração, situação, exceções, fechamento com as FVS usadas)
+     mba  acompanhamento de cada casa em cada medição (status, data, responsável, observações,
+          conferência de cada FVS e histórico de alterações)
+   ===================================================================== */
+const AP_ST = ['Pendente de lançamento', 'Em conferência', 'Lançada', 'Necessita de correção'];
+const AP_C = { 'Pendente de lançamento': 'c-red', 'Em conferência': 'c-yel', 'Lançada': 'c-ok', 'Necessita de correção': 'c-pur' };
+const AP_FS = { 'Elegível': 'c-blue', 'Lançada': 'c-ok', 'Já medida': 'c-gry', 'Exceção autorizada': 'c-org', 'Excluída na conferência': 'c-gry', 'Inconsistente': 'c-red', 'Não lançada': 'c-yel' };
+const AP_CONTA = new Set(['Elegível', 'Lançada', 'Exceção autorizada']);
+const apUser = () => ST.mode === 'local' ? 'Este navegador' : (ST.names[ST.me] || 'Usuário');
+const apEd = () => can('map', 'e');
+const apCfg = () => S.cfg.apur || {};
+const apInicio = () => apCfg().inicio || apMeds().map(m => m.de).sort()[0] || '';
+const apMeds = () => L('mbm').filter(m => !m.del).sort((a, b) => (b.num || 0) - (a.num || 0));
+const apMed = () => { const ms = apMeds(); return ms.find(m => m.id === TAB.apMed) || ms.find(m => m.st === 'Aberta') || ms[0] || null; };
+const apF = () => (TAB.apF = TAB.apF || { q: '', lote: '', casa: '', serv: '', pav: '', st: '', resp: '' });
+const apAc = (mid, cid) => S.mba[mid + '_' + cid] || null;
+const apServNome = k => { const f = L('mbf').find(x => x.servK === k); return f ? f.serv : k; };
+
+/* ---------- serviço considerado na apuração? (configurável em Importações) ---------- */
+function apConsidera(f) {
+  const ig = apCfg().ign || {};
+  if (f.servK in ig) return !ig[f.servK];
+  if (f.sigla && f.sigla !== 'FVS') return false;
+  if (/CAIXA D.?AGUA|BARRILETE|PLATIBANDA/.test(f.servK) || f.pav === '__ignorar') return false;
+  return true;
+}
+
+/* ---------- leitura do arquivo "Formulários Realizados" do Mobuss ---------- */
+function parseMobussHist(wb, arq) {
+  let sh = null, rows = null, hi = -1;
+  for (const n of wb.SheetNames) { const r = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: null, raw: true }); const i = r.findIndex(x => x && x.some(v => normT(v) === 'IDENTIFICADOR') && x.some(v => normT(v) === 'NOME DO FORMULARIO')); if (i >= 0) { sh = n; rows = r; hi = i; break; } }
+  if (!sh) throw new Error('Não encontrei a aba com as colunas "Identificador" e "Nome do Formulário" (arquivo de Formulários Realizados do Mobuss).');
+  const ix = hdrIdx(rows[hi], { obra: 'Obra', dCri: 'Data de criação do formulário', dRea: 'Data de realização do formulário', form: 'Nome do Formulário', desc: 'Descrição do Formulário', ident: 'Identificador', obs: 'Observação', sit: 'Situação do Formulário', resp: 'Colaborador responsável', sigla: 'Sigla do Tipo de Formulário', conf: 'Percentual de conformidade total', nc: 'Quantidade de não conformidades', forn: 'Nome do fornecedor avaliado', cnpj: 'CPF/CNPJ do fornecedor avaliado', loc: 'Hierarquia dos locais', dSin: 'Data de sincronismo do formulário', uSin: 'Usuário de sincronismo do formulário', dAlt: 'Data de alteração do formulário' });
+  const falt = ['dCri', 'form', 'ident', 'sit', 'loc'].filter(k => ix[k] < 0); if (falt.length) throw new Error('Colunas obrigatórias ausentes: ' + falt.join(', '));
+  const M = MAPC(); const casas = Object.fromEntries(L('casa').map(c => [c.ident, c]));
+  const ts = v => { if (v instanceof Date && !isNaN(v)) { const p = n => String(n).padStart(2, '0'); return `${v.getFullYear()}-${p(v.getMonth() + 1)}-${p(v.getDate())} ${p(v.getHours())}:${p(v.getMinutes())}:${p(v.getSeconds())}`; } const s = String(v || '').trim(); if (/^\d{2}\/\d{2}\/\d{4}/.test(s)) return s.slice(6, 10) + '-' + s.slice(3, 5) + '-' + s.slice(0, 2) + s.slice(10, 19); return s.slice(0, 19); };
+  const d10 = v => ts(v).slice(0, 10);
+  const out = {}; const st = { lidas: 0, dupArq: 0, incons: 0, fora: 0 };
+  rows.slice(hi + 1).forEach((r, i) => {
+    if (!r || !r.some(v => v != null && v !== '')) return; st.lidas++;
+    const form = String(r[ix.form] || '').trim(); const loc = String(r[ix.loc] || '').trim(); const cri = ts(r[ix.dCri]);
+    if (!form || !cri) return;
+    const key = normT(form) + '|' + normT(loc) + '|' + cri; const id = 'm' + hashS(key) + hashS(key.split('').reverse().join(''));
+    const cm = [...loc.matchAll(/CASA\s+(\d{2}-\d{2})/gi)].pop(); const identRaw = String(r[ix.ident] || '').trim(); const im = identRaw.match(/(\d{2})-(\d{2})/);
+    const ident = cm ? cm[1] : (im ? im[0] : ''); const c = casas[ident];
+    const qm = loc.match(/QUADRA\s+(\d+)/i); const tail = normT(loc.split('>>').pop().split(' - ').pop()); const pav = M.locais[tail] || '';
+    const sitN = M.status[normT(r[ix.sit])] || String(r[ix.sit] || '').trim();
+    const dSin = ix.dSin >= 0 ? d10(r[ix.dSin]) : ''; const fm = form.match(/^(FVS|FORM)\s*([\d.\/]+)\s*-\s*([^-]+?)\s*-/i);
+    const inc = [];
+    if (!cm) inc.push('Local sem casa (' + (loc.slice(-50) || 'vazio') + ')');
+    if (ident && !c) inc.push('Casa ' + ident + ' não existe no cadastro');
+    if (im && cm && im[0] !== cm[1]) inc.push(`Identificador "${identRaw}" diferente da casa do local (${cm[1]})`);
+    if (qm && ident && String(+qm[1]).padStart(2, '0') !== ident.slice(0, 2)) inc.push(`Quadra do local (${qm[1]}) diferente da casa ${ident}`);
+    if (c && c.quadraId && S.quadra[c.quadraId] && S.quadra[c.quadraId].num != null && +S.quadra[c.quadraId].num !== +ident.slice(0, 2)) inc.push('Quadra do cadastro diferente da identificação da casa');
+    if (!pav) inc.push('Local "' + tail + '" sem pavimento mapeado');
+    if (sitN === 'Encerrada' && !dSin) inc.push('FVS encerrada sem data de fechamento');
+    const rec = { id, chave: key, idOrig: `${fm ? fm[1].toUpperCase() + ' ' + fm[2] + ' ' + fm[3].trim() : form.slice(0, 30)} · ${ident || identRaw} · ${tail || '—'} · criada ${cri.slice(8, 10)}/${cri.slice(5, 7)}/${cri.slice(0, 4)} ${cri.slice(11)}`,
+      form, servK: normT(form), serv: (ix.desc >= 0 && r[ix.desc] ? String(r[ix.desc]).trim() : form), sigla: ix.sigla >= 0 ? String(r[ix.sigla] || '').trim() : 'FVS',
+      ident: identRaw, casa: ident, casaId: c ? c.id : '', quadra: qm ? String(+qm[1]) : (ident ? String(+ident.slice(0, 2)) : ''), lote: c ? String(c.lote || ident.slice(3)) : (ident ? ident.slice(3) : ''),
+      local: loc, localTail: tail, pav, sit: String(r[ix.sit] || '').trim(), sitN, dCri: cri, dRea: ix.dRea >= 0 ? d10(r[ix.dRea]) : '', dSin, dAlt: ix.dAlt >= 0 ? ts(r[ix.dAlt]) : '', dFech: sitN === 'Encerrada' ? dSin : '',
+      resp: ix.resp >= 0 ? String(r[ix.resp] || '').trim() : '', uSin: ix.uSin >= 0 ? String(r[ix.uSin] || '').trim() : '', forn: ix.forn >= 0 ? String(r[ix.forn] || '').trim() : '', cnpj: ix.cnpj >= 0 ? String(r[ix.cnpj] || '') : '',
+      conf: ix.conf >= 0 && r[ix.conf] != null && r[ix.conf] !== '' ? Number(r[ix.conf]) : null, nc: ix.nc >= 0 ? Number(r[ix.nc]) || 0 : 0, obs: ix.obs >= 0 ? String(r[ix.obs] || '').trim() : '', inc, linha: hi + i + 2 };
+    if (inc.length) st.incons++;
+    if (out[id]) st.dupArq++; out[id] = rec;
+  });
+  const novas = [], atual = [], iguais = [];
+  Object.values(out).forEach(r => { const o = S.mbf[r.id]; if (!o) novas.push(r); else if (o.sitN !== r.sitN || o.dFech !== r.dFech || o.casaId !== r.casaId || o.pav !== r.pav || o.forn !== r.forn || (o.inc || []).join() !== r.inc.join() || o.obs !== r.obs) atual.push(r); else iguais.push(r); });
+  const fechs = Object.values(out).map(r => r.dFech).filter(Boolean).sort();
+  return { sh, recs: Object.values(out), novas, atual, iguais, st, de: fechs[0] || '', ate: fechs[fechs.length - 1] || '' };
+}
+ACT.apImp = () => ACT.impMobuss(); // um arquivo, uma importação: atualiza FVS das lajes e a apuração juntos
+async function apImpArq(buf, file) {
+  let p; try { p = parseMobussHist(lerWbLeve(buf), file.name); } catch (e) { return toast(e.message, 'err'); }
+  const usadas = apUsadas(); const muda = p.atual.filter(r => usadas[r.id] && (S.mbf[r.id].sitN !== r.sitN || S.mbf[r.id].dFech !== r.dFech));
+  modal('Importar histórico de FVS do Mobuss', `<p class="small">Arquivo <b>${esc(file.name)}</b>, aba “${esc(p.sh)}”. FVS fechadas entre ${br(p.de)} e ${br(p.ate)}.</p>
+    <div class="kpis"><div class="kpi"><span>Linhas lidas</span><b>${p.st.lidas}</b></div><div class="kpi good"><span>FVS novas</span><b>${p.novas.length}</b></div><div class="kpi"><span>Atualizadas</span><b>${p.atual.length}</b><small>situação, data ou casa mudaram</small></div><div class="kpi"><span>Já existentes, iguais</span><b>${p.iguais.length}</b></div></div>
+    ${p.st.dupArq ? `<p class="note small">${p.st.dupArq} linha(s) repetida(s) dentro do arquivo foram contadas uma vez só.</p>` : ''}
+    ${p.st.incons ? `<p class="note small">${p.st.incons} FVS com inconsistência (casa, quadra, identificação ou local). Elas entram na base, ficam sinalizadas e não contam na medição até serem corrigidas.</p>` : ''}
+    ${muda.length ? `<p class="formerr">${muda.length} FVS já usada(s) em medição fechada mudou(aram) de situação ou de data neste arquivo. Elas aparecerão nas divergências.</p>` : ''}
+    <p class="mute small">A importação só acrescenta e atualiza a Base 1 (dados do Mobuss). Status de lançamento, observações, conferências e medições já feitas não são alterados. Importar o mesmo arquivo de novo não duplica nada: cada FVS é identificada pelo formulário, local e data/hora de criação.</p>`,
+    { foot: `<button data-a="mclose">Cancelar</button><button class="pri" id="apImpOk">Importar ${p.novas.length + p.atual.length} FVS</button>` });
+  $('#apImpOk').onclick = async () => { closeModal(); await apGravarHist(p, file); toast(`Histórico importado: ${p.novas.length} novas, ${p.atual.length} atualizadas, ${p.iguais.length} já existentes.`); render(); };
+}
+/* grava a Base 1 da apuração (chamado também pela importação única do arquivo do Mobuss) */
+async function apGravarHist(p, file) { const t = Date.now(); const iid = 'i' + t.toString(36);
+  const ops = p.novas.map(r => ['mbf', { ...r, imp1: iid, impU: iid, tImp: t }]).concat(p.atual.map(r => { const o = S.mbf[r.id]; const mud = (o.mud || []).concat(o.sitN !== r.sitN || o.dFech !== r.dFech ? [{ t, imp: iid, de: (o.sitN || '') + ' ' + (o.dFech || ''), para: (r.sitN || '') + ' ' + (r.dFech || '') }] : []).slice(-20); return ['mbf', { ...o, ...r, imp1: o.imp1 || iid, impU: iid, tImp: t, mud }]; }));
+  if (ops.length) await bulkWrite(ops, 'Gravando histórico do Mobuss (apuração)');
+  await put('mbi', { id: iid, arq: file.name, t, por: apUser(), lidas: p.st.lidas, novas: p.novas.length, atual: p.atual.length, iguais: p.iguais.length, dupArq: p.st.dupArq, incons: p.st.incons, de: p.de, ate: p.ate, total: p.recs.length });
+  logA('importou histórico Mobuss (apuração)', 'mbi', iid, `${file.name}: ${p.novas.length} novas, ${p.atual.length} atualizadas, ${p.iguais.length} iguais`); }
+
+/* ---------- FVS já usadas em medições fechadas (e lajes já medidas em boletim do contrato) ---------- */
+function apUsadas(excl) { return memo('apUs' + (excl || ''), () => { const u = {}; L('mbm').filter(m => !m.del && m.st === 'Fechada' && m.fechada && m.id !== excl).sort((a, b) => a.num - b.num).forEach(m => (m.fechada.fvs || []).forEach(id => { if (!u[id]) u[id] = m; })); return u; }); }
+const apLajeBm = f => { if (!f.casaId || !f.pav || MAPC().forms[f.servK] !== 'LAJE') return null; const b = bmDaLaje(f.casaId, f.pav); if (b) return 'boletim nº ' + b.num; const m = lj(f.casaId, f.pav).med; return m && Number(m.qMed) > 0 ? 'medição importada do contrato' : null; };
+const apValLaje = (c, pav) => sum(CTR().itens.filter(i => i.cod !== 'S10612'), i => (qtdSug(c, pav, i).q || 0) * i.pu);
+
+/* ---------- cálculo da apuração de uma medição ---------- */
+function apCalc(m) {
+  if (!m) return null;
+  return memo('apC' + m.id, () => {
+    const usadas = apUsadas(m.id); const fechada = m.st === 'Fechada' && m.fechada ? new Set(m.fechada.fvs || []) : null; const exc = m.exc || {};
+    const all = L('mbf'); const rows = [], abertas = [], antes = [], fora = [];
+    const ini = apInicio(); // FVS fechadas antes do início das apurações no sistema foram medidas fora dele (boletins/planilhas)
+    const porLocal = groupBy(all.filter(f => f.sitN === 'Encerrada' && f.casaId), f => f.servK + '|' + f.casaId + '|' + f.pav);
+    all.forEach(f => {
+      if (m.forn && !mesmaEmpresa(f.forn, m.forn)) return;
+      if (!apConsidera(f)) { fora.push(f); return; }
+      const enc = f.sitN === 'Encerrada' && f.dFech; const noPer = enc && f.dFech >= m.de && f.dFech <= m.ate; const ant = enc && f.dFech < m.de;
+      if (!enc) { if (f.dCri && f.dCri.slice(0, 10) <= m.ate) abertas.push(f); return; }
+      if (!noPer && !(ant && m.carry)) { if (ant && f.dFech >= ini && !usadas[f.id] && !apLajeBm(f)) antes.push(f); return; }
+      const a = f.casaId ? apAc(m.id, f.casaId) : null; const fx = a && a.fx && a.fx[f.id];
+      const u = usadas[f.id]; const bm = apLajeBm(f); const ex = exc[f.id] && !exc[f.id].del ? exc[f.id] : null;
+      let s, ref = '';
+      if (fechada) s = fechada.has(f.id) ? 'Lançada' : 'Não lançada';
+      else if (!f.casaId || (f.inc || []).length) { s = 'Inconsistente'; ref = (f.inc || []).join('; ') || 'sem casa'; }
+      else if ((u || bm) && !ex) { s = 'Já medida'; ref = u ? `medição nº ${u.num} (${br(u.de)} a ${br(u.ate)})` : bm; }
+      else if (fx && fx.excl) { s = 'Excluída na conferência'; ref = fx.motivo || ''; }
+      else s = ex ? 'Exceção autorizada' : 'Elegível';
+      if (s === 'Exceção autorizada') ref = 'autorizada por ' + ex.por + ' em ' + br(new Date(ex.t).toISOString()) + ': ' + ex.just;
+      if (!fechada && a && a.st === 'Lançada' && (s === 'Elegível' || s === 'Exceção autorizada')) s = 'Lançada';
+      const irm = (porLocal[f.servK + '|' + f.casaId + '|' + f.pav] || []).filter(o => o.id !== f.id);
+      rows.push({ f, s, ref, conta: AP_CONTA.has(s), dup: irm, conf: !!(fx && fx.ok), fora: ant && !noPer });
+    });
+    // valor estimado pelo contrato: 1 vez por laje (FVS de laje); FVS repetida da mesma laje não soma de novo
+    const lajeVal = {}; const casas = {};
+    rows.sort((a, b) => String(a.f.dFech).localeCompare(b.f.dFech)).forEach(r => { const f = r.f; r.val = 0; r.valObs = '';
+      if (r.conta && MAPC().forms[f.servK] === 'LAJE' && f.casaId && f.pav) { const k = f.casaId + '|' + f.pav; if (lajeVal[k]) { r.valObs = 'valor da laje já considerado em outra FVS desta medição'; } else { const c = S.casa[f.casaId]; lajeVal[k] = 1; r.val = c ? apValLaje(c, f.pav) : 0; } }
+      const cid = f.casaId || ('?' + f.casa); const o = casas[cid] = casas[cid] || { cid, c: S.casa[f.casaId] || null, ident: f.casa || f.ident, quadra: f.quadra, lote: f.lote, rows: [] }; o.rows.push(r); });
+    // casas lançadas no acompanhamento que ficaram sem FVS elegível (ex.: depois de reprocessar)
+    L('mba').filter(a => a.med === m.id && a.st && a.st !== 'Pendente de lançamento' && !casas[a.casaId]).forEach(a => { const c = S.casa[a.casaId]; casas[a.casaId] = { cid: a.casaId, c, ident: c ? c.ident : a.casaId, quadra: c ? String(+c.ident.slice(0, 2)) : '', lote: c ? String(c.lote || c.ident.slice(3)) : '', rows: [] }; });
+    Object.values(casas).forEach(o => { const a = o.c ? apAc(m.id, o.cid) : null; const ct = o.rows.filter(r => r.conta);
+      o.a = a; o.st = fechada ? (ct.length ? 'Lançada' : (a && a.st) || 'Pendente de lançamento') : (a && a.st) || 'Pendente de lançamento';
+      o.nFech = o.rows.length; o.nCont = ct.length; o.nServ = new Set(ct.map(r => r.f.servK + '|' + r.f.pav)).size; o.valor = sum(ct, r => r.val);
+      o.alertas = [];
+      if (o.rows.some(r => r.s === 'Inconsistente')) o.alertas.push('FVS inconsistente');
+      if (o.rows.some(r => r.s === 'Já medida')) o.alertas.push('FVS já medida antes');
+      if (ct.some(r => r.dup.length)) o.alertas.push('possível duplicidade');
+      if (!ct.length && o.st === 'Lançada') o.alertas.push('lançada sem FVS elegível');
+      if (o.st === 'Necessita de correção') o.alertas.push('necessita de correção');
+      if (ct.length && ct.some(r => !r.conf) && o.st === 'Lançada') o.alertas.push('FVS não conferidas');
+      o.eleg = ct.length > 0; });
+    return { m, rows, casas: Object.values(casas).sort((a, b) => (+b.quadra || 0) - (+a.quadra || 0) || String(a.ident).localeCompare(b.ident, 'pt-BR', { numeric: true })), abertas, antes, fora, fechada: !!fechada };
+  });
+}
+/* filtros da tela (quadra, lote, casa, serviço, etapa, status, responsável) */
+function apFiltra(A) {
+  const F_ = apF(); const t = normT(F_.casa);
+  const casas = A.casas.filter(o => (!F_.q || o.quadra === F_.q) && (!F_.lote || String(o.lote) === F_.lote) && (!t || normT(o.ident).includes(t) || normT('Q' + o.quadra + ' L' + o.lote).includes(t))
+    && (!F_.st || o.st === F_.st) && (!F_.resp || ((o.a && o.a.resp) || '') === F_.resp) && (!F_.serv && !F_.pav || o.rows.some(r => (!F_.serv || r.f.servK === F_.serv) && (!F_.pav || r.f.pav === F_.pav))));
+  const rowOk = r => (!F_.serv || r.f.servK === F_.serv) && (!F_.pav || r.f.pav === F_.pav);
+  return { casas, rowOk };
+}
+/* acumulado: medições fechadas anteriores + boletins do contrato */
+function apAcum(m) {
+  return memo('apA' + (m ? m.id : ''), () => {
+    const ant = apMeds().filter(x => x.st === 'Fechada' && x.fechada && (!m || (x.id !== m.id && x.num < m.num)));
+    const porCasa = {}, porServ = {}; const add = (cid, k, n, v) => { const o = porCasa[cid] = porCasa[cid] || { n: 0, v: 0, meds: [] }; o.n += n; o.v += v; if (k) o.meds.push(k); };
+    ant.forEach(x => { Object.entries(x.fechada.casas || {}).forEach(([cid, o]) => add(cid, 'Medição nº ' + x.num, o.n || 0, o.valor || 0)); (x.fechada.fvs || []).forEach(id => { const f = S.mbf[id]; const k = f ? f.servK : '?'; porServ[k] = porServ[k] || { n: 0, v: 0 }; porServ[k].n++; }); Object.entries(x.fechada.serv || {}).forEach(([k, v]) => { porServ[k] = porServ[k] || { n: 0, v: 0 }; porServ[k].v += v; }); });
+    const ct = CTR(); const bms = BMS().filter(b => !m || !m.bmId || b.id !== m.bmId); let vBm = 0;
+    bms.forEach(b => bmDet(b).forEach(d => { const v = d.q ? sum(ct.itens, i => (+d.q[i.cod] || 0) * i.pu) : 0; vBm += v; const o = porCasa[d.c] = porCasa[d.c] || { n: 0, v: 0, meds: [] }; o.v += v; o.bm = (o.bm || 0) + 1; o.meds.push('Boletim nº ' + b.num + ' (' + d.p + ')'); }));
+    return { ant, porCasa, porServ, vMed: sum(ant, x => (x.fechada.tot || {}).valor || 0), nMed: sum(ant, x => (x.fechada.fvs || []).length), vBm, nBm: bms.length };
+  });
+}
+/* divergências: FVS usadas em medição fechada que mudaram no histórico importado depois */
+function apDiverg() {
+  return memo('apDv', () => { const out = []; apMeds().filter(m => m.st === 'Fechada' && m.fechada).forEach(m => (m.fechada.fvs || []).forEach(id => { const f = S.mbf[id];
+    if (!f) out.push({ m, id, t: 'FVS não está mais na base' }); else if (f.sitN !== 'Encerrada') out.push({ m, f, t: `situação mudou para "${f.sit}" depois da medição` }); else if (f.dFech < m.de || f.dFech > m.ate) out.push({ m, f, t: `data de fechamento mudou para ${br(f.dFech)} (fora do período da medição)` }); })); return out; });
+}
+
+/* =========================== TELA =========================== */
+function apurHtml() {
+  const ms = apMeds(); const m = apMed(); const ed = apEd();
+  const base = L('mbf'); const imps = L('mbi').sort((a, b) => b.t - a.t);
+  const head = `<div class="card"><div class="row" style="gap:8px;flex-wrap:wrap"><div><h2 style="margin:0">Apuração de medições · histórico de FVS do Mobuss</h2>
+    <p class="small mute" style="margin:4px 0 0">Base Mobuss: <b>${base.length}</b> FVS${imps[0] ? ` · última importação ${new Date(imps[0].t).toLocaleString('pt-BR')} (${esc(imps[0].arq)})` : ' · nenhuma importação ainda'}</p></div><span class="sp"></span>
+    ${ed ? '<button data-a="apImp">⤓ Importar histórico Mobuss</button><button class="pri" data-a="apNova">+ Nova medição</button>' : ''}</div>
+    ${ms.length ? `<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:flex-end"><label class="small">Medição<select data-c="apMedSel">${ms.map(x => `<option value="${esc(x.id)}" ${m && x.id === m.id ? 'selected' : ''}>${esc(x.nome || 'Medição nº ' + x.num)} · ${br(x.de)} a ${br(x.ate)} · ${esc(x.st)}</option>`).join('')}</select></label>
+      ${m ? `<span class="chip ${m.st === 'Fechada' ? 'c-gry' : 'c-blue'}">${esc(m.st)}</span><span class="small">Período de apuração: <b>${br(m.de)} a ${br(m.ate)}</b>${m.forn ? ' · fornecedor ' + esc(m.forn) : ''}${m.carry ? ' · inclui FVS anteriores não medidas' : ''}</span><span class="sp"></span>
+      ${ed && m.st === 'Aberta' ? `<button class="sm" data-a="apPer">Alterar período</button><button class="sm" data-a="apBm">Gerar boletim do contrato</button><button class="sm pri" data-a="apFechar">Fechar medição</button>` : ''}${ed && m.st === 'Fechada' ? '<button class="sm" data-a="apReabrir">Reabrir</button>' : ''}` : ''}</div>` : ''}</div>`;
+  if (!ms.length) return head + `<div class="card empty"><p><b>Como funciona</b></p><p class="small">1. Importe o arquivo “Formulários Realizados” exportado do Mobuss (pode importar sempre o histórico completo: nada se duplica).<br>2. Crie a medição com o período de apuração (data inicial e final). O sistema separa as FVS fechadas nesse período por casa e serviço.<br>3. Confira cada casa, marque como lançada e, no fim, feche a medição: as FVS usadas ficam bloqueadas para as próximas.</p>${base.length ? '' : '<p class="note small">Comece importando o histórico do Mobuss.</p>'}</div>` + apImpHtml();
+  const A = apCalc(m); const t = tabs('apu', [['ind', 'Painel'], ['esp', 'Espelho de medição'], ['lan', 'Lançamento das casas'], ['acu', 'Acumulado e histórico'], ['imp', 'Importações e serviços'], ['rel', 'Relatórios']]);
+  const body = t.cur === 'esp' ? apEspHtml(A) : t.cur === 'lan' ? apLanHtml(A) : t.cur === 'acu' ? apAcuHtml(A) : t.cur === 'imp' ? apImpHtml() : t.cur === 'rel' ? apRelHtml(A) : apIndHtml(A);
+  return head + t.html + (['imp', 'acu'].includes(t.cur) ? '' : apFiltrosHtml(A)) + body;
+}
+function apFiltrosHtml(A) {
+  const F_ = apF(); const qs = [...new Set(A.casas.map(o => o.quadra).filter(Boolean))].sort((a, b) => b - a); const ls = [...new Set(A.casas.filter(o => !F_.q || o.quadra === F_.q).map(o => String(o.lote)))].sort((a, b) => a - b);
+  const sv = [...new Set(A.rows.map(r => r.f.servK))]; const pv = [...new Set(A.rows.map(r => r.f.pav).filter(Boolean))]; const rs = [...new Set(A.casas.map(o => o.a && o.a.resp).filter(Boolean))];
+  const sel = (k, l, opts) => `<label class="small">${l}<select data-c="apFlt" data-k="${k}"><option value="">Todos</option>${opts.map(([v, t]) => `<option value="${esc(v)}" ${F_[k] === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+  return `<div class="card" style="padding:10px 14px"><div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">${sel('q', 'Quadra', qs.map(q => [q, 'Quadra ' + q]))}${sel('lote', 'Lote', ls.map(l => [l, l]))}
+    <label class="small">Casa<input data-c="apFlt" data-k="casa" value="${esc(F_.casa)}" placeholder="16-21" style="width:100px"></label>${sel('serv', 'Serviço', sv.map(k => [k, apServNome(k)]))}${sel('pav', 'Etapa (pavimento)', pv.map(p => [p, p]))}${sel('st', 'Status do lançamento', AP_ST.map(s => [s, s]))}${sel('resp', 'Responsável', rs.map(r => [r, r]))}
+    <button class="sm ghost" data-a="apLimpaF">Limpar filtros</button></div></div>`;
+}
+CHG.apMedSel = t => { TAB.apMed = t.value; render(); };
+CHG.apFlt = t => { apF()[t.dataset.k] = t.value; if (t.dataset.k === 'q') apF().lote = ''; const y = window.scrollY; render(); window.scrollTo(0, y); const el = t.dataset.k === 'casa' && $('[data-c=apFlt][data-k=casa]'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
+ACT.apLimpaF = () => { TAB.apF = null; render(); };
+function apTot(casas, rowOk = () => true) { const rs = casas.flatMap(o => o.rows.filter(rowOk)); const ct = rs.filter(r => r.conta);
+  return { casas: casas.length, eleg: casas.filter(o => o.eleg).length, lanc: casas.filter(o => o.st === 'Lançada').length, pend: casas.filter(o => o.st === 'Pendente de lançamento').length, conf: casas.filter(o => o.st === 'Em conferência').length, corr: casas.filter(o => o.st === 'Necessita de correção').length, incons: casas.filter(o => o.alertas.length).length, fvs: rs.length, fvsCt: ct.length, valor: sum(ct, r => r.val), rs, ct }; }
+
+/* ---------- Painel de indicadores ---------- */
+function apIndHtml(A) {
+  const { casas, rowOk } = apFiltra(A); const T = apTot(casas, rowOk); const ac = apAcum(A.m); const p = T.eleg ? T.lanc / T.eleg : 0;
+  const porServ = groupBy(T.ct, r => r.f.servK + '|' + (r.f.pav || '')); const mx = Math.max(1, ...Object.values(porServ).map(v => v.length));
+  const bar = (n, cor) => `<i style="width:${T.casas ? n / T.casas * 100 : 0}%;background:${cor}"></i>`;
+  const dv = apDiverg(); const pend = casas.filter(o => o.eleg && o.st !== 'Lançada');
+  return `<div class="grid g2"><div class="card"><h2>Fechamento da medição</h2>
+    <div class="row" style="gap:16px;align-items:center"><div style="width:120px;height:120px;border-radius:50%;background:conic-gradient(var(--ok) ${p * 360}deg, light-dark(#e9ecef,#2d343a) 0);display:grid;place-items:center"><div style="width:86px;height:86px;border-radius:50%;background:var(--card);display:grid;place-items:center;text-align:center"><b style="font-size:24px">${pct(p, 0)}</b><span class="small mute" style="margin-top:-18px">lançadas</span></div></div>
+    <div style="flex:1"><p class="small" style="margin:0 0 6px"><b>${T.lanc}</b> de <b>${T.eleg}</b> casas elegíveis lançadas</p><div class="bar" style="display:flex;height:14px">${bar(T.lanc, 'var(--ok)')}${bar(T.conf, 'var(--yel)')}${bar(T.corr, 'var(--pur)')}${bar(T.pend, 'var(--red)')}</div>
+    <p class="small" style="margin:6px 0 0"><span class="chip c-ok">Lançadas ${T.lanc}</span> <span class="chip c-yel">Em conferência ${T.conf}</span> <span class="chip c-pur">Correção ${T.corr}</span> <span class="chip c-red">Pendentes ${T.pend}</span></p></div></div>
+    ${pend.length ? `<p class="small" style="margin:10px 0 0"><b>Faltam lançar:</b> ${pend.slice(0, 40).map(o => `<a href="#" data-a="apCasa" data-c="${esc(o.cid)}">${esc(o.ident)}</a>`).join(', ')}${pend.length > 40 ? ' e mais ' + (pend.length - 40) : ''}</p>` : ''}</div>
+    <div class="card"><h2>Valores e acumulado</h2><div class="kpis" style="margin:0"><div class="kpi"><span>Acumulado anterior</span><b>${brl(ac.vMed + ac.vBm)}</b><small>${ac.ant.length} medição(ões) fechada(s) ${brl(ac.vMed)} · ${ac.nBm} boletim(ns) ${brl(ac.vBm)}</small></div><div class="kpi good"><span>Medição atual</span><b>${brl(T.valor)}</b><small>estimado pelo contrato MIX nº ${esc(CTR().num)} (FVS de laje)</small></div><div class="kpi"><span>Acumulado após esta medição</span><b>${brl(ac.vMed + ac.vBm + T.valor)}</b></div></div>
+    <p class="mute small">Valor só para serviços com preço no contrato (FVS de laje: quantidades da laje × preço unitário). Demais FVS entram como quantitativo.</p></div></div>
+  <div class="kpis"><div class="kpi"><span>Casas identificadas no período</span><b>${T.casas}</b></div><div class="kpi good"><span>Casas com FVS elegíveis</span><b>${T.eleg}</b></div><div class="kpi good"><span>Casas lançadas</span><b>${T.lanc}</b></div><div class="kpi ${T.pend ? 'bad' : ''}"><span>Casas pendentes</span><b>${T.pend}</b></div><div class="kpi"><span>Em conferência</span><b>${T.conf}</b></div><div class="kpi ${T.incons ? 'bad' : ''}"><span>Com inconsistência ou pendência</span><b>${T.incons}</b></div>
+    <div class="kpi"><span>FVS fechadas no período</span><b>${T.fvs}</b></div><div class="kpi good"><span>FVS consideradas</span><b>${T.fvsCt}</b></div><div class="kpi"><span>FVS já medidas (bloqueadas)</span><b>${T.rs.filter(r => r.s === 'Já medida').length}</b></div><div class="kpi"><span>FVS anteriores nunca medidas</span><b>${A.antes.length}</b><small>fechadas antes do período, desde ${br(apInicio())}</small></div><div class="kpi"><span>FVS abertas/preenchidas</span><b>${A.abertas.length}</b><small>ainda não fecharam</small></div><div class="kpi ${dv.length ? 'bad' : ''}"><span>Divergências com medições fechadas</span><b>${dv.length}</b></div></div>
+  <div class="grid g2"><div class="card"><h2>FVS consideradas por serviço e etapa</h2>${Object.entries(porServ).sort((a, b) => b[1].length - a[1].length).map(([k, v]) => { const [s, pv] = k.split('|'); return `<div class="hbar"><span class="small">${esc(apServNome(s))}${pv ? ' · ' + esc(pv) : ''}</span><div class="bar"><i style="width:${v.length / mx * 100}%;background:var(--blue)"></i></div><span class="n small">${v.length}</span></div>`; }).join('') || '<p class="mute">Nenhuma FVS considerada.</p>'}</div>
+    <div class="card"><h2>Comparação com medições anteriores</h2>${apCompHtml(A.m)}</div></div>`;
+}
+function apCompHtml(cur) { const ms = apMeds().slice().reverse(); if (!ms.length) return '<p class="mute">Sem medições.</p>';
+  const vals = ms.map(m => { const A = apCalc(m); const T = apTot(A.casas); return { m, T }; }); const mx = Math.max(1, ...vals.map(x => x.T.fvsCt));
+  return `<div class="tbl"><table class="compact"><thead><tr><th>Medição</th><th>Período</th><th class="n">Casas lançadas</th><th class="n">FVS</th><th class="n">Valor</th><th style="width:30%"></th></tr></thead><tbody>${vals.map(({ m, T }) => `<tr ${cur && m.id === cur.id ? 'style="font-weight:600"' : ''}><td>${esc(m.nome || 'nº ' + m.num)} ${chipS(m.st, { Aberta: 'c-blue', Fechada: 'c-gry' })}</td><td class="small">${br(m.de)} a ${br(m.ate)}</td><td class="n">${T.lanc} / ${T.eleg}</td><td class="n">${T.fvsCt}</td><td class="n">${brl(T.valor)}</td><td><div class="bar"><i style="width:${T.fvsCt / mx * 100}%;background:var(--blue)"></i></div></td></tr>`).join('')}</tbody></table></div>`; }
+
+/* ---------- Espelho de medição (casa × serviço) ---------- */
+function apEspCols(rows) { const cols = {}; rows.filter(r => r.conta).forEach(r => { const k = r.f.servK + '|' + (r.f.pav || ''); cols[k] = cols[k] || { k, serv: r.f.serv, pav: r.f.pav }; }); return Object.values(cols).sort((a, b) => a.serv.localeCompare(b.serv) || pavIdx(a.pav) - pavIdx(b.pav)); }
+function apEspHtml(A) {
+  const { casas, rowOk } = apFiltra(A); const cs = casas.filter(o => o.rows.some(r => rowOk(r))); const cols = apEspCols(cs.flatMap(o => o.rows.filter(rowOk)));
+  const T = apTot(cs, rowOk); const byQ = groupBy(cs, o => o.quadra || '?');
+  const cell = (o, k) => { const n = o.rows.filter(r => rowOk(r) && r.conta && (r.f.servK + '|' + (r.f.pav || '')) === k).length; return n ? `<td class="n"><b>${n}</b></td>` : '<td class="n mute">·</td>'; };
+  return `<div class="card"><div class="row"><h2 style="margin:0">Espelho de medição · ${esc(A.m.nome || 'nº ' + A.m.num)} (${br(A.m.de)} a ${br(A.m.ate)})</h2><span class="sp"></span><button data-a="apEspXls">Exportar Excel</button><button data-a="apEspPdf">Exportar PDF</button></div>
+    <p class="mute small">Quantidade de FVS consideradas por casa e serviço (só FVS fechadas no período, não usadas em medição anterior e não excluídas na conferência). Clique na casa para ver as FVS que compõem cada item.</p>
+    <div class="kpis"><div class="kpi"><span>Casas no espelho</span><b>${T.eleg}</b></div><div class="kpi good"><span>FVS consideradas</span><b>${T.fvsCt}</b></div><div class="kpi"><span>Serviços distintos</span><b>${cols.length}</b></div><div class="kpi good"><span>Valor estimado</span><b>${brl2(T.valor)}</b></div></div>
+    <div class="tbl"><table class="compact"><thead><tr><th>Quadra</th><th>Lote</th><th>Casa</th>${cols.map(c => `<th class="n" title="${esc(c.serv)}">${esc(c.serv.length > 26 ? c.serv.slice(0, 24) + '…' : c.serv)}<br><span class="mute small">${esc(c.pav || '')}</span></th>`).join('')}<th class="n">FVS</th><th class="n">Serviços</th><th class="n">Valor</th><th>Status</th></tr></thead><tbody>
+    ${Object.entries(byQ).map(([q, xs]) => xs.map(o => `<tr><td>${esc(q)}</td><td>${esc(o.lote)}</td><td style="white-space:nowrap"><a href="#" data-a="apCasa" data-c="${esc(o.cid)}"><b>${esc(o.ident)}</b></a>${o.alertas.length ? ' <span title="' + esc(o.alertas.join('; ')) + '">⚠</span>' : ''}</td>${cols.map(c => cell(o, c.k)).join('')}<td class="n">${o.rows.filter(r => rowOk(r) && r.conta).length}</td><td class="n">${new Set(o.rows.filter(r => rowOk(r) && r.conta).map(r => r.f.servK + '|' + r.f.pav)).size}</td><td class="n">${brl2(sum(o.rows.filter(r => rowOk(r) && r.conta), r => r.val))}</td><td>${chipS(o.st, AP_C)}</td></tr>`).join('') + `<tr style="background:light-dark(#f1f3f5,#24292e)"><td colspan="3" class="small"><b>Subtotal quadra ${esc(q)}</b></td>${cols.map(c => `<td class="n small">${xs.reduce((a, o) => a + o.rows.filter(r => rowOk(r) && r.conta && (r.f.servK + '|' + (r.f.pav || '')) === c.k).length, 0) || ''}</td>`).join('')}<td class="n small">${xs.reduce((a, o) => a + o.rows.filter(r => rowOk(r) && r.conta).length, 0)}</td><td></td><td class="n small">${brl2(sum(xs.flatMap(o => o.rows.filter(r => rowOk(r) && r.conta)), r => r.val))}</td><td></td></tr>`).join('')}
+    <tr style="font-weight:700"><td colspan="3">Total do período</td>${cols.map(c => `<td class="n">${T.ct.filter(r => (r.f.servK + '|' + (r.f.pav || '')) === c.k).length}</td>`).join('')}<td class="n">${T.fvsCt}</td><td></td><td class="n">${brl2(T.valor)}</td><td></td></tr></tbody></table></div></div>
+    <div class="card"><h2>Totais por serviço</h2><div class="tbl"><table class="compact"><thead><tr><th>Serviço</th><th>Etapa</th><th class="n">Casas</th><th class="n">FVS consideradas</th><th class="n">FVS bloqueadas (já medidas)</th><th class="n">Valor</th></tr></thead><tbody>${cols.map(c => { const rs = T.rs.filter(r => (r.f.servK + '|' + (r.f.pav || '')) === c.k); const ct = rs.filter(r => r.conta); return `<tr><td>${esc(c.serv)}</td><td>${esc(c.pav || '—')}</td><td class="n">${new Set(ct.map(r => r.f.casaId)).size}</td><td class="n">${ct.length}</td><td class="n">${rs.filter(r => r.s === 'Já medida').length}</td><td class="n">${brl2(sum(ct, r => r.val))}</td></tr>`; }).join('')}</tbody></table></div></div>`;
+}
+
+/* ---------- Lançamento das casas ---------- */
+function apLanHtml(A) {
+  const { casas, rowOk } = apFiltra(A); const ed = apEd() && A.m.st === 'Aberta'; const T = apTot(casas, rowOk);
+  const sel = TAB.apSel || (TAB.apSel = {});
+  return `<div class="card"><div class="row" style="gap:8px;flex-wrap:wrap"><h2 style="margin:0">Acompanhamento do lançamento das casas</h2><span class="sp"></span>
+    <span class="chip c-ok">Lançadas ${T.lanc}</span><span class="chip c-yel">Em conferência ${T.conf}</span><span class="chip c-pur">Correção ${T.corr}</span><span class="chip c-red">Pendentes ${T.pend}</span></div>
+    ${ed ? `<div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap"><span class="small">Selecionadas: <b id="apNSel">${Object.values(sel).filter(Boolean).length}</b></span><button class="sm ghost" data-a="apSelTodas">Selecionar as listadas</button><button class="sm ghost" data-a="apSelNenhuma">Limpar seleção</button>${AP_ST.map(s => `<button class="sm" data-a="apStLote" data-s="${esc(s)}">${s === 'Lançada' ? '✓ ' : ''}Marcar como ${esc(s.toLowerCase())}</button>`).join('')}</div>` : ''}
+    <p class="mute small" style="margin:6px 0 0">Uma casa só fica “Lançada” quando você confirma. O status fica salvo e acompanha a medição; reimportar o Mobuss ou mudar o período não apaga.</p></div>
+  <div class="tbl"><table class="compact"><thead><tr>${ed ? '<th></th>' : ''}<th>Q.</th><th>Lote</th><th>Casa</th><th class="n">FVS no período</th><th class="n">Serviços</th><th class="n">Valor</th><th>Status do lançamento</th><th>Lançada em</th><th>Responsável</th><th>Alertas</th><th></th></tr></thead><tbody>
+  ${casas.map(o => { const a = o.a || {}; const fx = o.rows.filter(rowOk); const bg = o.st === 'Lançada' ? '' : o.st === 'Pendente de lançamento' && o.eleg ? 'background:light-dark(#fff5f5,#3a1e1e)' : '';
+    return `<tr style="${bg}">${ed ? `<td><input type="checkbox" data-c="apSel" data-id="${esc(o.cid)}" ${sel[o.cid] ? 'checked' : ''} ${o.c ? '' : 'disabled'} aria-label="Selecionar ${esc(o.ident)}"></td>` : ''}<td>${esc(o.quadra)}</td><td>${esc(o.lote)}</td><td style="white-space:nowrap"><a href="#" data-a="apCasa" data-c="${esc(o.cid)}"><b>${esc(o.ident)}</b></a></td>
+      <td class="n">${fx.length}</td><td class="n">${new Set(fx.filter(r => r.conta).map(r => r.f.servK + '|' + r.f.pav)).size}</td><td class="n">${brl2(sum(fx.filter(r => r.conta), r => r.val))}</td>
+      <td>${ed && o.c ? `<select data-c="apSt" data-id="${esc(o.cid)}" class="${AP_C[o.st]}" style="font-weight:600;max-width:200px;font-size:13px">${AP_ST.map(s => `<option ${s === o.st ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>` : chipS(o.st, AP_C)}</td>
+      <td class="small">${a.dLanc ? br(a.dLanc) : '—'}</td><td class="small">${esc(a.resp || '—')}</td><td class="small" style="color:var(--red);max-width:180px">${esc(o.alertas.join('; '))}${a.obs ? `<div class="mute">obs.: ${esc(a.obs)}</div>` : ''}</td>
+      <td style="white-space:nowrap"><button class="sm" data-a="apCasa" data-c="${esc(o.cid)}">Conferir</button>${ed && o.c && o.st !== 'Lançada' && o.eleg ? ` <button class="sm pri" data-a="apLancar" data-c="${esc(o.cid)}">✓ Lançar</button>` : ''}</td></tr>`; }).join('') || `<tr><td colspan="12" class="mute">Nenhuma casa com FVS fechada no período (ou nos filtros).</td></tr>`}</tbody></table></div>`;
+}
+CHG.apSel = t => { const s = TAB.apSel || (TAB.apSel = {}); s[t.dataset.id] = t.checked; const n = $('#apNSel'); if (n) n.textContent = Object.values(s).filter(Boolean).length; };
+ACT.apSelTodas = () => { const A = apCalc(apMed()); const s = TAB.apSel = {}; apFiltra(A).casas.filter(o => o.c).forEach(o => s[o.cid] = true); render(); };
+ACT.apSelNenhuma = () => { TAB.apSel = {}; render(); };
+/* grava status de uma casa (com histórico) */
+async function apSetSt(m, cid, st, obs) {
+  const id = m.id + '_' + cid; const a = S.mba[id] || { id, med: m.id, casaId: cid, hist: [] }; const de = a.st || 'Pendente de lançamento';
+  if (de === st && (obs == null || obs === a.obs)) return;
+  const h = (a.hist || []).concat([{ t: Date.now(), por: apUser(), de, para: st, obs: obs || '' }]).slice(-50);
+  const o = { ...a, st, hist: h, obs: obs != null ? obs : (a.obs || '') };
+  if (st === 'Lançada') { o.dLanc = TODAY(); o.resp = apUser(); o.tLanc = Date.now(); } else if (de === 'Lançada') { o.dLanc = ''; o.resp = apUser(); }
+  else o.resp = o.resp || apUser();
+  await put('mba', o); logA('status de lançamento (medição)', 'mba', id, `${N('casa', cid)} · ${de} → ${st}${obs ? ' · ' + obs : ''}`);
+}
+function apPedeObs(titulo, msg, obrig) { return new Promise(res => { modal(titulo, `<p>${msg}</p><div class="form"><div class="f full"><label class="${obrig ? 'req' : ''}" for="apObs">Observação ${obrig ? '' : '(opcional)'}</label><textarea id="apObs" placeholder="Divergência encontrada, o que precisa corrigir…"></textarea></div></div><div class="formerr" id="apObsErr" hidden></div>`,
+  { foot: `<button data-a="mclose">Cancelar</button><button class="pri" id="apObsOk">Salvar</button>`, onClose: () => res(null) });
+  $('#apObsOk').onclick = () => { const v = $('#apObs').value.trim(); if (obrig && !v) { $('#apObsErr').hidden = false; $('#apObsErr').textContent = 'Descreva a divergência.'; return; } res(v); closeModal(); }; }); }
+CHG.apSt = async t => { const m = apMed(); if (!m || m.st !== 'Aberta' || !need('map')) return render(); const st = t.value; const cid = t.dataset.id;
+  const A = apCalc(m); const o = A.casas.find(x => x.cid === cid);
+  if (st === 'Lançada' && o && !o.eleg) { toast('Esta casa não tem FVS elegível nesta medição.', 'err'); return render(); }
+  let obs = null; if (st === 'Necessita de correção' || st === 'Em conferência') { obs = await apPedeObs('Status: ' + st, `${esc(N('casa', cid))} · registre a observação.`, st === 'Necessita de correção'); if (obs == null) return render(); }
+  await apSetSt(m, cid, st, obs); toast(`${N('casa', cid)}: ${st}.`); };
+ACT.apLancar = async t => { const m = apMed(); if (!m || !need('map')) return; await apSetSt(m, t.dataset.c, 'Lançada'); toast(`${N('casa', t.dataset.c)} lançada na medição.`); if ($('#apCasaBox')) ACT.apCasa(t); };
+ACT.apStLote = async t => { const m = apMed(); if (!m || m.st !== 'Aberta' || !need('map')) return; const st = t.dataset.s; const ids = Object.keys(TAB.apSel || {}).filter(k => TAB.apSel[k]);
+  if (!ids.length) return toast('Selecione as casas na primeira coluna.', 'err'); const A = apCalc(m);
+  const ok = ids.filter(cid => st !== 'Lançada' || (A.casas.find(o => o.cid === cid) || {}).eleg); const sem = ids.length - ok.length;
+  let obs = null; if (st === 'Necessita de correção' || st === 'Em conferência') { obs = await apPedeObs('Status: ' + st, `${ok.length} casa(s) selecionada(s).`, st === 'Necessita de correção'); if (obs == null) return; }
+  else if (!(await confirmBox('Alterar status', `Marcar <b>${ok.length}</b> casa(s) como <b>${esc(st)}</b>?${sem ? `<br><span class="small">${sem} casa(s) sem FVS elegível ficaram de fora.</span>` : ''}`, 'Confirmar'))) return;
+  for (const cid of ok) await apSetSt(m, cid, st, obs); TAB.apSel = {}; toast(`${ok.length} casa(s): ${st}.`); render(); };
+
+/* ---------- Detalhe de uma casa ---------- */
+ACT.apCasa = t => { const m = apMed(); if (!m) return; const cid = t.dataset.c; const A = apCalc(m); const o = A.casas.find(x => x.cid === cid);
+  const c = S.casa[cid]; const ed = apEd() && m.st === 'Aberta' && !!c; const a = o && o.a || {}; const ac = apAcum(m); const ant = ac.porCasa[cid];
+  const outras = L('mbf').filter(f => f.casaId === cid && !(o && o.rows.some(r => r.f.id === f.id))).sort((x, y) => String(y.dCri).localeCompare(x.dCri));
+  const st = o ? o.st : 'Pendente de lançamento';
+  modal(`Medição por casa — ${c ? c.ident : cid}`, `<div id="apCasaBox"><div class="row" style="gap:8px;flex-wrap:wrap"><b style="font-size:18px">${esc(c ? c.ident : cid)}</b><span class="chip">Quadra ${esc(o ? o.quadra : '')} · Lote ${esc(o ? o.lote : '')}</span>${c && c.tipologia ? `<span class="chip">${esc(c.tipologia)}</span>` : ''}${chipS(st, AP_C)}${a.dLanc ? `<span class="small">lançada em ${br(a.dLanc)} por ${esc(a.resp || '')}</span>` : ''}<span class="sp"></span>
+      ${ed ? `<select id="apStC">${AP_ST.map(s => `<option ${s === st ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select><button class="sm pri" data-a="apStCasa" data-c="${esc(cid)}">Salvar status</button>` : ''}</div>
+    ${ed ? `<div class="form" style="margin-top:6px"><div class="f full"><label for="apObsC">Observações / divergências</label><input id="apObsC" value="${esc(a.obs || '')}"></div></div>` : (a.obs ? `<p class="small">Obs.: ${esc(a.obs)}</p>` : '')}
+    ${o && o.alertas.length ? `<p class="formerr">⚠ ${esc(o.alertas.join(' · '))}</p>` : ''}
+    <div class="kpis"><div class="kpi"><span>FVS fechadas no período</span><b>${o ? o.nFech : 0}</b></div><div class="kpi good"><span>FVS consideradas</span><b>${o ? o.nCont : 0}</b></div><div class="kpi"><span>Serviços</span><b>${o ? o.nServ : 0}</b></div><div class="kpi good"><span>Valor desta medição</span><b>${brl2(o ? o.valor : 0)}</b></div><div class="kpi"><span>Medido antes</span><b>${brl2(ant ? ant.v : 0)}</b><small>${ant ? esc(ant.meds.join(', ')) : 'nada'}</small></div><div class="kpi"><span>Acumulado</span><b>${brl2((ant ? ant.v : 0) + (o ? o.valor : 0))}</b></div></div>
+    <h3>FVS do período · conferência</h3><div class="tbl"><table class="compact"><thead><tr><th>ID de origem (Mobuss)</th><th>Serviço · etapa</th><th>Fornecedor</th><th>Fechamento</th><th>Situação na apuração</th><th class="n">Valor</th>${ed ? '<th>Conf.</th><th></th>' : ''}</tr></thead><tbody>
+    ${(o ? o.rows : []).map(r => `<tr><td class="small" style="max-width:200px">${esc(r.f.idOrig)}${r.f.obs ? `<div class="mute">${esc(r.f.obs)}</div>` : ''}</td><td class="small" title="${esc(r.f.serv)}">${esc(r.f.serv.length > 28 ? r.f.serv.slice(0, 26) + '…' : r.f.serv)}<div><b>${esc(r.f.pav || '—')}</b></div></td><td class="small">${esc((r.f.forn || '—').split(' ').slice(0, 2).join(' '))}</td><td title="aberta em ${br(r.f.dCri)}"><b>${br(r.f.dFech)}</b>${r.fora ? '<div class="small mute">antes do período</div>' : ''}</td>
+      <td>${chipS(r.s, AP_FS)}${r.ref ? `<div class="small mute">${esc(r.ref)}</div>` : ''}${r.dup.length ? `<div class="small" style="color:var(--red)">⚠ mesmo serviço e local: ${r.dup.map(d => br(d.dFech) + (apUsadas(m.id)[d.id] ? ' (medida nº ' + apUsadas(m.id)[d.id].num + ')' : '')).join(', ')}</div>` : ''}</td>
+      <td class="n">${r.val ? brl2(r.val) : (r.valObs ? `<span class="small mute" title="${esc(r.valObs)}">—*</span>` : '—')}</td>
+      ${ed ? `<td><input type="checkbox" data-c="apConf" data-c2="${esc(cid)}" data-f="${esc(r.f.id)}" ${r.conf ? 'checked' : ''} ${r.conta ? '' : 'disabled'} aria-label="FVS conferida"></td><td><div class="row" style="gap:4px;flex-wrap:wrap">${r.s === 'Excluída na conferência' ? `<button class="sm" data-a="apIncl" data-c="${esc(cid)}" data-f="${esc(r.f.id)}">Incluir de novo</button>` : r.conta ? `<button class="sm ghost" data-a="apExcl" data-c="${esc(cid)}" data-f="${esc(r.f.id)}">Excluir</button>` : ''}${r.s === 'Já medida' && !String(r.ref).startsWith('boletim') ? ` <button class="sm" data-a="apExc" data-f="${esc(r.f.id)}" data-c="${esc(cid)}">Autorizar exceção</button>` : ''}${r.s === 'Exceção autorizada' ? ` <button class="sm ghost" data-a="apExcDel" data-f="${esc(r.f.id)}" data-c="${esc(cid)}">Revogar</button>` : ''}</div></td>` : ''}</tr>`).join('') || '<tr><td colspan="8" class="mute">Nenhuma FVS fechada no período para esta casa.</td></tr>'}</tbody></table></div>
+    ${outras.length ? `<details><summary class="small">Outras FVS da casa no histórico (${outras.length})</summary><div class="tbl"><table class="compact"><thead><tr><th>ID de origem</th><th>Situação Mobuss</th><th>Fechamento</th><th>Usada em</th></tr></thead><tbody>${outras.map(f => { const u = apUsadas()[f.id]; return `<tr><td class="small">${esc(f.idOrig)}</td><td>${esc(f.sit)}</td><td>${br(f.dFech)}</td><td class="small">${u ? 'medição nº ' + u.num : apLajeBm(f) || (apConsidera(f) ? '—' : 'serviço fora da apuração')}</td></tr>`; }).join('')}</tbody></table></div></details>` : ''}
+    ${(a.hist || []).length ? `<details><summary class="small">Histórico de status (${a.hist.length})</summary><ul class="small">${a.hist.slice().reverse().map(h => `<li>${new Date(h.t).toLocaleString('pt-BR')} · ${esc(h.por)}: ${esc(h.de)} → <b>${esc(h.para)}</b>${h.obs ? ' — ' + esc(h.obs) : ''}</li>`).join('')}</ul></details>` : ''}
+    <details><summary class="small">Histórico de medição da casa</summary><ul class="small">${apMeds().filter(x => x.st === 'Fechada' && x.fechada && x.fechada.casas && x.fechada.casas[cid]).map(x => `<li>Medição nº ${x.num} (${br(x.de)} a ${br(x.ate)}): ${x.fechada.casas[cid].n} FVS · ${brl2(x.fechada.casas[cid].valor)}</li>`).join('') || ''}${ant && ant.bm ? `<li>${esc(ant.meds.filter(s => s.startsWith('Boletim')).join(', '))}</li>` : ''}${!(ant && ant.meds.length) ? '<li class="mute">Nenhuma medição anterior.</li>' : ''}</ul></details></div>`, { wide: true });
+};
+ACT.apStCasa = async t => { const m = apMed(); if (!need('map')) return; const cid = t.dataset.c; const st = $('#apStC').value; const obs = $('#apObsC').value.trim(); const A = apCalc(m); const o = A.casas.find(x => x.cid === cid);
+  if (st === 'Lançada' && !(o && o.eleg)) return toast('Esta casa não tem FVS elegível nesta medição.', 'err'); if (st === 'Necessita de correção' && !obs) return toast('Descreva a divergência na observação.', 'err');
+  await apSetSt(m, cid, st, obs); toast(`${N('casa', cid)}: ${st}.`); ACT.apCasa(t); };
+CHG.apConf = async t => { const m = apMed(); if (!need('map')) return; const cid = t.dataset.c2, fid = t.dataset.f; const id = m.id + '_' + cid; const a = S.mba[id] || { id, med: m.id, casaId: cid, st: 'Pendente de lançamento', hist: [] };
+  await put('mba', { ...a, fx: { ...(a.fx || {}), [fid]: { ...((a.fx || {})[fid] || {}), ok: t.checked, por: apUser(), t: Date.now() } } }); };
+ACT.apExcl = async t => { const m = apMed(); if (!need('map')) return; const cid = t.dataset.c, fid = t.dataset.f; const mot = await apPedeObs('Excluir FVS da medição', `${esc((S.mbf[fid] || {}).idOrig || fid)} não será contada nesta medição. Informe o motivo.`, true); if (mot == null) return;
+  const id = m.id + '_' + cid; const a = S.mba[id] || { id, med: m.id, casaId: cid, st: 'Pendente de lançamento', hist: [] };
+  await put('mba', { ...a, fx: { ...(a.fx || {}), [fid]: { excl: true, motivo: mot, por: apUser(), t: Date.now() } }, hist: (a.hist || []).concat([{ t: Date.now(), por: apUser(), de: a.st || 'Pendente de lançamento', para: a.st || 'Pendente de lançamento', obs: 'FVS excluída: ' + mot }]) });
+  logA('excluiu FVS da medição', 'mba', id, `${(S.mbf[fid] || {}).idOrig} · ${mot}`); ACT.apCasa(t); };
+ACT.apIncl = async t => { const m = apMed(); if (!need('map')) return; const cid = t.dataset.c, fid = t.dataset.f; const id = m.id + '_' + cid; const a = S.mba[id]; if (!a) return;
+  const fx = { ...(a.fx || {}) }; fx[fid] = { ok: false, por: apUser(), t: Date.now(), reincl: true }; await put('mba', { ...a, fx }); logA('reincluiu FVS na medição', 'mba', id, (S.mbf[fid] || {}).idOrig); ACT.apCasa(t); };
+ACT.apExc = async t => { const m = apMed(); if (!need('map')) return; const fid = t.dataset.f; const f = S.mbf[fid]; const u = apUsadas(m.id)[fid];
+  const j = await apPedeObs('Autorizar exceção', `A FVS <b>${esc(f.idOrig)}</b> já foi considerada na medição nº ${u ? u.num : '?'}. Contar de novo nesta medição só com justificativa e autorização.`, true); if (j == null) return;
+  await patch('mbm', m.id, { exc: { [fid]: { just: j, por: apUser(), t: Date.now() } } }); logA('autorizou exceção de FVS já medida', 'mbm', m.id, `${f.idOrig} · ${j}`); toast('Exceção autorizada.'); ACT.apCasa(t); };
+ACT.apExcDel = async t => { const m = apMed(); if (!need('map')) return; await patch('mbm', m.id, { exc: { [t.dataset.f]: { del: true, por: apUser(), t: Date.now() } } }); logA('revogou exceção', 'mbm', m.id, t.dataset.f); ACT.apCasa(t); };
+
+/* ---------- Medições: criar, alterar período, fechar, reabrir ---------- */
+function apMedForm(old) {
+  const ms = apMeds(); const num = old ? old.num : Math.max(0, ...ms.map(x => x.num || 0)) + 1; const ultF = ms.filter(x => x.st === 'Fechada').sort((a, b) => String(b.ate).localeCompare(a.ate))[0];
+  const de = old ? old.de : (ultF ? addD(ultF.ate, 1) : TODAY().slice(0, 8) + '01'); const ate = old ? old.ate : TODAY();
+  const forns = [...new Set(L('mbf').map(f => normEmp(f.forn)).filter(Boolean))].sort();
+  modal(old ? 'Alterar período da medição' : 'Nova medição', `<div class="form"><div class="f"><label for="apMn">Nome</label><input id="apMn" value="${esc(old ? old.nome || '' : 'Medição nº ' + num)}"></div><div class="f"><label class="req" for="apMd">Data inicial</label><input type="date" id="apMd" value="${esc(de)}"></div><div class="f"><label class="req" for="apMa">Data final</label><input type="date" id="apMa" value="${esc(ate)}"></div>
+    <div class="f"><label for="apMf">Fornecedor (empreiteira)</label><select id="apMf"><option value="">Todos</option>${forns.map(f => `<option ${old && old.forn === f ? 'selected' : ''}>${esc(f)}</option>`).join('')}</select></div>
+    <div class="f full"><label class="ck"><input type="checkbox" id="apMc" ${old && old.carry ? 'checked' : ''}> Incluir também FVS fechadas antes do período que nunca foram medidas (saldo de medições anteriores)</label></div></div>
+    <p class="mute small">Só entram FVS com situação “Encerrado” no Mobuss e data de fechamento dentro do período. ${old ? 'Mudar o período recalcula a medição e mantém os status e observações das casas.' : ''}</p><div class="formerr" id="apMErr" hidden></div>`,
+    { foot: `<button data-a="mclose">Cancelar</button><button class="pri" id="apMOk">${old ? 'Salvar período' : 'Criar medição'}</button>` });
+  $('#apMOk').onclick = async () => { const v = { nome: $('#apMn').value.trim(), de: $('#apMd').value, ate: $('#apMa').value, forn: $('#apMf').value, carry: $('#apMc').checked };
+    const e = m => { $('#apMErr').hidden = false; $('#apMErr').textContent = m; };
+    if (!v.de || !v.ate) return e('Informe as datas inicial e final.'); if (v.de > v.ate) return e('A data inicial é depois da final.');
+    const sob = ms.filter(x => x.st === 'Fechada' && (!old || x.id !== old.id) && !(v.ate < x.de || v.de > x.ate));
+    if (old) { const h = (old.hist || []).concat([{ t: Date.now(), por: apUser(), de: `${old.de} a ${old.ate}${old.forn ? ' · ' + old.forn : ''}${old.carry ? ' · saldo' : ''}`, para: `${v.de} a ${v.ate}${v.forn ? ' · ' + v.forn : ''}${v.carry ? ' · saldo' : ''}` }]); await patch('mbm', old.id, { ...v, hist: h }); logA('alterou período da medição', 'mbm', old.id, `${v.de} a ${v.ate}`); }
+    else { const id = 'ap' + uid(); await put('mbm', { id, num, ...v, st: 'Aberta', criada: Date.now(), por: apUser(), exc: {}, hist: [] }); TAB.apMed = id; logA('criou medição (apuração Mobuss)', 'mbm', id, `${v.de} a ${v.ate}`); }
+    closeModal(); if (sob.length) toast(`Atenção: o período se sobrepõe à medição fechada nº ${sob.map(x => x.num).join(', ')}. As FVS já usadas ficam bloqueadas.`, 'err'); else toast(old ? 'Período alterado; medição recalculada.' : 'Medição criada.'); render(); };
+}
+ACT.apNova = () => { if (need('map')) apMedForm(null); };
+ACT.apPer = () => { const m = apMed(); if (m && need('map')) apMedForm(m); };
+ACT.apFechar = async () => { const m = apMed(); if (!m || !need('map')) return; const A = apCalc(m); const T = apTot(A.casas);
+  const lanc = A.casas.filter(o => o.st === 'Lançada' && o.nCont); const falta = A.casas.filter(o => o.eleg && o.st !== 'Lançada');
+  const just = falta.length ? await apPedeObs('Fechar medição com pendências', `${falta.length} casa(s) elegível(is) não estão lançadas (${esc(falta.slice(0, 15).map(o => o.ident).join(', '))}${falta.length > 15 ? '…' : ''}). As FVS delas não serão marcadas como medidas e ficam para a próxima medição. Justifique o fechamento.`, true)
+    : (await confirmBox('Fechar medição', `Fechar <b>${esc(m.nome || 'nº ' + m.num)}</b> com <b>${lanc.length}</b> casa(s) lançada(s), ${sum(lanc, o => o.nCont)} FVS e ${brl2(sum(lanc, o => o.valor))}? As FVS ficam bloqueadas para as próximas medições.`, 'Fechar')) ? '' : null;
+  if (just == null) return;
+  const fvs = []; const casas = {}; const serv = {};
+  lanc.forEach(o => { const ct = o.rows.filter(r => r.conta); ct.forEach(r => { fvs.push(r.f.id); serv[r.f.servK] = (serv[r.f.servK] || 0) + r.val; }); casas[o.cid] = { n: ct.length, nServ: o.nServ, valor: o.valor, fvs: ct.map(r => r.f.id) }; });
+  const fechada = { t: Date.now(), por: apUser(), just, fvs, casas, serv, tot: { casas: lanc.length, fvs: fvs.length, valor: sum(lanc, o => o.valor), pend: falta.length } };
+  await patch('mbm', m.id, { st: 'Fechada', fechada, hist: (m.hist || []).concat([{ t: Date.now(), por: apUser(), de: 'Aberta', para: 'Fechada', obs: just }]) });
+  logA('fechou medição (apuração Mobuss)', 'mbm', m.id, `${lanc.length} casas, ${fvs.length} FVS, ${brl2(fechada.tot.valor)}${just ? ' · ' + just : ''}`); toast('Medição fechada.'); render(); };
+ACT.apReabrir = async () => { const m = apMed(); if (!m || !need('map')) return; const j = await apPedeObs('Reabrir medição', 'A medição volta a ficar aberta; o fechamento anterior fica no histórico.', true); if (j == null) return;
+  await patch('mbm', m.id, { st: 'Aberta', fechadaAnt: (m.fechadaAnt || []).concat([m.fechada]), hist: (m.hist || []).concat([{ t: Date.now(), por: apUser(), de: 'Fechada', para: 'Aberta', obs: j }]) }); await patch('mbm', m.id, { fechada: null }); logA('reabriu medição', 'mbm', m.id, j); render(); };
+/* boletim do contrato com as lajes das casas lançadas (usa o boletim que já existe no sistema) */
+ACT.apBm = () => { const m = apMed(); if (!m || !need('map')) return; const A = apCalc(m); const ct = CTR();
+  const lajes = {}; A.casas.filter(o => o.st === 'Lançada').forEach(o => o.rows.filter(r => r.conta && MAPC().forms[r.f.servK] === 'LAJE' && r.f.pav && !bmDaLaje(o.cid, r.f.pav)).forEach(r => { lajes[o.cid + '_' + r.f.pav] = { c: o.c, p: r.f.pav }; }));
+  const ks = Object.keys(lajes); if (!ks.length) return toast('Nenhuma laje de casa lançada pendente de boletim.', 'err');
+  const det = ks.map(k => { const x = lajes[k]; const q = {}; ct.itens.forEach(i => { const s = qtdSug(x.c, x.p, i); if (s.q > 0 && i.cod !== 'S10612') q[i.cod] = Math.round(s.q * 1000) / 1000; }); return { l: x.c.ident, c: x.c.id, p: x.p, q }; });
+  const its = {}; det.forEach(d => Object.entries(d.q).forEach(([k, v]) => its[k] = Math.round(((its[k] || 0) + v) * 1000) / 1000));
+  bmForm({ id: '', num: Math.max(0, ...L('bm').map(b => +b.num || 0)) + 1, de: m.de, ate: m.ate, status: 'Rascunho', itens: its, lajes: ks, det, obs: `Gerado da apuração ${m.nome || 'nº ' + m.num} (${br(m.de)} a ${br(m.ate)}): casas lançadas com FVS de laje.` }); };
+
+/* ---------- Acumulado e histórico ---------- */
+function apAcuHtml(A) {
+  const m = A.m; const ac = apAcum(m); const T = apTot(A.casas); const dv = apDiverg();
+  const cids = [...new Set(Object.keys(ac.porCasa).concat(A.casas.map(o => o.cid)))].filter(c => S.casa[c]);
+  const linhas = cids.map(cid => { const o = A.casas.find(x => x.cid === cid); const a = ac.porCasa[cid] || { n: 0, v: 0 }; return { c: S.casa[cid], aN: a.n, aV: a.v, bm: a.bm || 0, cN: o ? o.nCont : 0, cV: o ? o.valor : 0 }; }).filter(l => l.aN || l.aV || l.cN).sort((x, y) => ordCasa(x.c, y.c));
+  const t = TAB.apAcQ || ''; const ls = linhas.filter(l => !t || l.c.ident.includes(t));
+  const servs = [...new Set(Object.keys(ac.porServ).concat(T.ct.map(r => r.f.servK)))];
+  return `${dv.length ? `<div class="card"><h2 style="color:var(--red)">Divergências entre o histórico importado e medições fechadas (${dv.length})</h2><div class="tbl"><table class="compact"><thead><tr><th>Medição</th><th>FVS</th><th>Divergência</th></tr></thead><tbody>${dv.slice(0, 100).map(d => `<tr><td>nº ${d.m.num}</td><td class="small">${esc(d.f ? d.f.idOrig : d.id)}</td><td class="small">${esc(d.t)}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+  <div class="card"><h2>Medições geradas</h2>${apCompHtml(m)}${apMeds().filter(x => (x.hist || []).length).length ? `<details><summary class="small">Histórico de alterações das medições</summary><ul class="small">${apMeds().flatMap(x => (x.hist || []).map(h => ({ x, h }))).sort((a, b) => b.h.t - a.h.t).map(({ x, h }) => `<li>${new Date(h.t).toLocaleString('pt-BR')} · ${esc(x.nome || 'nº ' + x.num)} · ${esc(h.por)}: ${esc(h.de)} → <b>${esc(h.para)}</b>${h.obs ? ' — ' + esc(h.obs) : ''}</li>`).join('')}</ul></details>` : ''}</div>
+  <div class="grid g2"><div class="card"><h2>Acumulado por serviço</h2><div class="tbl"><table class="compact"><thead><tr><th>Serviço</th><th class="n">FVS anteriores</th><th class="n">FVS atual</th><th class="n">Acumulado</th><th class="n">Valor anterior</th><th class="n">Valor atual</th></tr></thead><tbody>${servs.map(k => { const a = ac.porServ[k] || { n: 0, v: 0 }; const c = T.ct.filter(r => r.f.servK === k); return `<tr><td class="small">${esc(apServNome(k))}</td><td class="n">${a.n}</td><td class="n">${c.length}</td><td class="n"><b>${a.n + c.length}</b></td><td class="n">${brl(a.v)}</td><td class="n">${brl(sum(c, r => r.val))}</td></tr>`; }).join('') || '<tr><td colspan="6" class="mute">Sem dados.</td></tr>'}
+    <tr><td class="small">Boletins do contrato (antes desta apuração)</td><td class="n" colspan="3">${ac.nBm} boletim(ns)</td><td class="n">${brl(ac.vBm)}</td><td></td></tr></tbody></table></div></div>
+    <div class="card"><h2>Totais</h2><div class="kpis" style="margin:0"><div class="kpi"><span>Medições fechadas anteriores</span><b>${brl(ac.vMed)}</b><small>${ac.nMed} FVS</small></div><div class="kpi"><span>Boletins do contrato</span><b>${brl(ac.vBm)}</b></div><div class="kpi good"><span>Medição atual</span><b>${brl(T.valor)}</b><small>${T.fvsCt} FVS</small></div><div class="kpi"><span>Acumulado após a atual</span><b>${brl(ac.vMed + ac.vBm + T.valor)}</b></div></div></div></div>
+  <div class="card"><div class="row"><h2 style="margin:0">Acumulado por casa</h2><span class="sp"></span><input data-c="apAcQ" value="${esc(t)}" placeholder="Buscar casa" style="width:140px"><button data-a="apAcuXls">Exportar Excel</button></div>
+  <div class="tbl"><table class="compact"><thead><tr><th>Casa</th><th class="n">FVS medidas antes</th><th class="n">Lajes em boletim</th><th class="n">Valor anterior</th><th class="n">FVS nesta medição</th><th class="n">Valor atual</th><th class="n">Acumulado</th><th></th></tr></thead><tbody>${ls.slice(0, 300).map(l => `<tr><td><b>${esc(l.c.ident)}</b></td><td class="n">${l.aN}</td><td class="n">${l.bm}</td><td class="n">${brl2(l.aV)}</td><td class="n">${l.cN}</td><td class="n">${brl2(l.cV)}</td><td class="n"><b>${brl2(l.aV + l.cV)}</b></td><td><button class="sm ghost" data-a="apCasa" data-c="${esc(l.c.id)}">Histórico</button></td></tr>`).join('')}</tbody></table></div>${ls.length > 300 ? `<p class="mute small">Mostrando 300 de ${ls.length}; use a busca ou exporte.</p>` : ''}</div>`;
+}
+CHG.apAcQ = t => { TAB.apAcQ = t.value.trim(); render(); const el = $('[data-c=apAcQ]'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
+
+/* ---------- Importações e serviços considerados ---------- */
+function apImpHtml() {
+  const imps = L('mbi').sort((a, b) => b.t - a.t); const base = L('mbf'); const ed = apEd(); const ig = apCfg().ign || {};
+  const servs = Object.values(groupBy(base, f => f.servK)).map(v => ({ k: v[0].servK, nome: v[0].serv, form: v[0].form, n: v.length, enc: v.filter(f => f.sitN === 'Encerrada').length, on: apConsidera(v[0]), sigla: v[0].sigla })).sort((a, b) => b.n - a.n);
+  const inc = base.filter(f => (f.inc || []).length);
+  return `<div class="grid g2"><div class="card"><h2>Importações do histórico Mobuss</h2>${ed ? '<button class="pri" data-a="apImp">⤓ Importar histórico Mobuss</button>' : ''}
+    <p class="mute small">Arquivo “Formulários Realizados” exportado do Mobuss (aba “Resumo Formulários Realizados”). Pode importar sempre o histórico completo: cada FVS é identificada pelo formulário, local e data/hora de criação e nunca é duplicada. O Mobuss não traz uma coluna de “data de fechamento”: para FVS encerradas, a data de fechamento é a <b>data de sincronismo</b> do formulário.</p>
+    <div class="tbl"><table class="compact"><thead><tr><th>Data</th><th>Arquivo</th><th>Por</th><th class="n">Lidas</th><th class="n">Novas</th><th class="n">Atualiz.</th><th class="n">Iguais</th><th>Fechamentos</th></tr></thead><tbody>${imps.map(i => `<tr><td class="small">${new Date(i.t).toLocaleString('pt-BR')}</td><td class="small">${esc(i.arq)}</td><td class="small">${esc(i.por)}</td><td class="n">${i.lidas}</td><td class="n">${i.novas}</td><td class="n">${i.atual}</td><td class="n">${i.iguais}</td><td class="small">${br(i.de)} a ${br(i.ate)}</td></tr>`).join('') || '<tr><td colspan="8" class="mute">Nenhuma importação.</td></tr>'}</tbody></table></div></div>
+    <div class="card"><h2>Serviços considerados na medição</h2><p class="mute small">Por padrão entram as FVS (sigla FVS) e ficam de fora caixa d’água/barrilete e formulários que não são FVS.</p><div class="tbl"><table class="compact"><thead><tr><th>Considerar</th><th>Serviço (formulário)</th><th class="n">FVS</th><th class="n">Encerradas</th></tr></thead><tbody>${servs.map(s => `<tr><td><input type="checkbox" data-c="apServ" data-k="${esc(s.k)}" ${s.on ? 'checked' : ''} ${ed && can('cfg', 'e') ? '' : 'disabled'} aria-label="Considerar ${esc(s.nome)}"></td><td class="small"><b>${esc(s.nome)}</b><div class="mute">${esc(s.form)}${s.sigla && s.sigla !== 'FVS' ? ' · ' + esc(s.sigla) : ''}</div></td><td class="n">${s.n}</td><td class="n">${s.enc}</td></tr>`).join('') || '<tr><td colspan="4" class="mute">Importe o histórico.</td></tr>'}</tbody></table></div></div></div>
+  <div class="card"><h2>Inconsistências na base importada (${inc.length})</h2><p class="mute small">Não contam na medição enquanto não forem corrigidas (no Mobuss ou no cadastro de casas); depois, basta importar de novo.</p>${inc.length ? `<div class="tbl"><table class="compact"><thead><tr><th>FVS</th><th>Situação</th><th>Inconsistência</th></tr></thead><tbody>${inc.slice(0, 200).map(f => `<tr><td class="small">${esc(f.idOrig)}</td><td>${esc(f.sit)}</td><td class="small" style="color:var(--red)">${esc(f.inc.join('; '))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="mute">Nenhuma.</p>'}</div>`;
+}
+CHG.apServ = async t => { if (!can('cfg', 'e')) return toast('Só administradores mudam os serviços considerados.', 'err'); const c = apCfg(); await put('cfg', { id: 'apur', ...c, ign: { ...(c.ign || {}), [t.dataset.k]: !t.checked } }); logA('serviço na apuração', 'cfg', 'apur', `${apServNome(t.dataset.k)}: ${t.checked ? 'considerar' : 'desconsiderar'}`); };
+
+/* ---------- Relatórios e exportações ---------- */
+function apPendencias(A) { const { casas } = apFiltra(A); const out = [];
+  casas.forEach(o => { if (o.eleg && o.st === 'Pendente de lançamento') out.push([o.ident, 'Casa com FVS fechadas ainda não lançada', `${o.nCont} FVS · ${brl2(o.valor)}`]);
+    if (o.st === 'Em conferência') out.push([o.ident, 'Em conferência', (o.a && o.a.obs) || '']); if (o.st === 'Necessita de correção') out.push([o.ident, 'Necessita de correção', (o.a && o.a.obs) || '']);
+    o.rows.forEach(r => { if (r.s === 'Inconsistente') out.push([o.ident, 'FVS inconsistente', r.f.idOrig + ' · ' + r.ref]); if (r.s === 'Já medida') out.push([o.ident, 'FVS já medida em medição anterior (bloqueada)', r.f.idOrig + ' · ' + r.ref]); if (r.conta && r.dup.length) out.push([o.ident, 'Possível duplicidade: mesmo serviço e local com outra FVS encerrada', r.f.idOrig + ' · outras: ' + r.dup.map(d => br(d.dFech)).join(', ')]); });
+    o.alertas.filter(x => x === 'lançada sem FVS elegível' || x === 'FVS não conferidas').forEach(x => out.push([o.ident, x, ''])); });
+  A.antes.forEach(f => out.push([f.casa, 'FVS fechada antes do período e nunca medida', f.idOrig + ' · fechada ' + br(f.dFech)]));
+  A.abertas.forEach(f => out.push([f.casa, 'FVS ainda não fechada no Mobuss (' + f.sit + ')', f.idOrig]));
+  apDiverg().forEach(d => out.push([d.f ? d.f.casa : '', 'Divergência com medição fechada nº ' + d.m.num, (d.f ? d.f.idOrig : d.id) + ' · ' + d.t]));
+  return out; }
+function apRelHtml(A) { const P = apPendencias(A); const g = groupBy(P, p => p[1]);
+  return `<div class="card"><h2>Relatórios e exportações</h2><div class="row" style="gap:8px;flex-wrap:wrap"><button data-a="apEspXls">Espelho de medição (Excel)</button><button data-a="apEspPdf">Espelho de medição (PDF)</button><button data-a="apPendXls">Pendências (Excel)</button><button data-a="apPendPdf">Pendências (PDF)</button><button data-a="apAcuXls">Acumulado por casa (Excel)</button><button data-a="apHistXls">Histórico de status (Excel)</button></div><p class="mute small">As exportações seguem a medição e os filtros selecionados.</p></div>
+  <div class="card"><h2>Pendências antes do fechamento (${P.length})</h2>${Object.entries(g).map(([k, v]) => `<details ${v.length < 15 ? 'open' : ''}><summary><b>${esc(k)}</b> <span class="chip">${v.length}</span></summary><ul class="small">${v.slice(0, 80).map(p => `<li><b>${esc(p[0])}</b> ${esc(p[2])}</li>`).join('')}${v.length > 80 ? `<li class="mute">e mais ${v.length - 80} (exporte para ver todas)</li>` : ''}</ul></details>`).join('') || '<p class="mute">Nenhuma pendência. 🎉</p>'}</div>`; }
+function apItens(A, rowOk) { return apFiltra(A).casas.flatMap(o => o.rows.filter(rowOk).map(r => [o.quadra, o.lote, o.ident, r.f.idOrig, r.f.serv, r.f.pav || '', r.f.forn || '', br(r.f.dCri), br(r.f.dFech), r.s, r.ref, r.conta ? 'Sim' : 'Não', r.val ? Math.round(r.val * 100) / 100 : '', r.conf ? 'Sim' : '', o.st])); }
+ACT.apEspXls = async () => { const m = apMed(); const A = apCalc(m); const { casas, rowOk } = apFiltra(A); const cs = casas.filter(o => o.rows.some(r => rowOk(r))); const cols = apEspCols(cs.flatMap(o => o.rows.filter(rowOk)));
+  const esp = cs.map(o => [o.quadra, o.lote, o.ident].concat(cols.map(c => o.rows.filter(r => rowOk(r) && r.conta && (r.f.servK + '|' + (r.f.pav || '')) === c.k).length || '')).concat([o.rows.filter(r => rowOk(r) && r.conta).length, Math.round(sum(o.rows.filter(r => rowOk(r) && r.conta), r => r.val) * 100) / 100, o.st, (o.a && o.a.dLanc) ? br(o.a.dLanc) : '', (o.a && o.a.resp) || '', o.alertas.join('; ')]));
+  const T = apTot(cs, rowOk); const tot = cols.map(c => [c.serv, c.pav || '', new Set(T.ct.filter(r => (r.f.servK + '|' + (r.f.pav || '')) === c.k).map(r => r.f.casaId)).size, T.ct.filter(r => (r.f.servK + '|' + (r.f.pav || '')) === c.k).length, Math.round(sum(T.ct.filter(r => (r.f.servK + '|' + (r.f.pav || '')) === c.k), r => r.val) * 100) / 100]);
+  try { await saveFile(fileSafe(`Espelho de medicao ${m.nome || m.num} ${m.de} a ${m.ate}`) + '.xlsx', toXlsx([
+    { name: 'Espelho', head: ['Quadra', 'Lote', 'Casa'].concat(cols.map(c => c.serv + (c.pav ? ' · ' + c.pav : ''))).concat(['FVS', 'Valor (R$)', 'Status', 'Data do lançamento', 'Responsável', 'Alertas']), rows: esp },
+    { name: 'FVS (rastreabilidade)', head: ['Quadra', 'Lote', 'Casa', 'ID de origem Mobuss', 'Serviço', 'Etapa', 'Fornecedor', 'Abertura', 'Fechamento', 'Situação na apuração', 'Referência', 'Conta na medição', 'Valor (R$)', 'Conferida', 'Status da casa'], rows: apItens(A, rowOk) },
+    { name: 'Totais por serviço', head: ['Serviço', 'Etapa', 'Casas', 'FVS', 'Valor (R$)'], rows: tot.concat([['TOTAL', '', T.eleg, T.fvsCt, Math.round(T.valor * 100) / 100]]) }])); logA('exportou espelho de medição', 'mbm', m.id, 'Excel'); } catch (e) { toast(e.message, 'err'); } };
+ACT.apEspPdf = async () => { const J = window.jspdf && window.jspdf.jsPDF; if (!J) return toast('A biblioteca de PDF não carregou. Recarregue a página.', 'err'); const m = apMed(); const A = apCalc(m); const { casas, rowOk } = apFiltra(A); const cs = casas.filter(o => o.rows.some(r => rowOk(r) && r.conta)); const cols = apEspCols(cs.flatMap(o => o.rows.filter(rowOk))); const T = apTot(cs, rowOk);
+  const doc = new J({ orientation: 'landscape', unit: 'pt', format: 'a4' }); const st = { fontSize: 7.5, cellPadding: 2.5 }, hs = { fillColor: [29, 34, 39], fontSize: 7 }, mg = { left: 28, right: 28 };
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.text(`Espelho de medição — ${m.nome || 'nº ' + m.num} · ${br(m.de)} a ${br(m.ate)}`, 28, 34); doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+  doc.text(`${(($('#empName') || {}).textContent || '')} · ${T.eleg} casa(s) · ${T.fvsCt} FVS · valor estimado ${brl2(T.valor)} (contrato ${CTR().num}) · lançadas ${T.lanc}/${T.eleg} · gerado em ${new Date().toLocaleString('pt-BR')}`, 28, 48);
+  doc.autoTable({ startY: 56, head: [['Q', 'Lote', 'Casa'].concat(cols.map(c => c.serv.slice(0, 22) + (c.pav ? ' ' + c.pav.slice(0, 3) : ''))).concat(['FVS', 'Valor', 'Status'])], body: cs.map(o => [o.quadra, o.lote, o.ident].concat(cols.map(c => String(o.rows.filter(r => rowOk(r) && r.conta && (r.f.servK + '|' + (r.f.pav || '')) === c.k).length || ''))).concat([String(o.rows.filter(r => rowOk(r) && r.conta).length), brl2(sum(o.rows.filter(r => rowOk(r) && r.conta), r => r.val)), o.st])).concat([['', '', 'TOTAL'].concat(cols.map(c => String(T.ct.filter(r => (r.f.servK + '|' + (r.f.pav || '')) === c.k).length))).concat([String(T.fvsCt), brl2(T.valor), ''])]), styles: st, headStyles: hs, margin: mg });
+  doc.addPage(); doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.text('FVS que compõem a medição (rastreabilidade)', 28, 34);
+  doc.autoTable({ startY: 44, head: [['Casa', 'ID de origem Mobuss', 'Serviço', 'Etapa', 'Fechamento', 'Situação', 'Valor']], body: cs.flatMap(o => o.rows.filter(r => rowOk(r) && r.conta).map(r => [o.ident, r.f.idOrig, r.f.serv, r.f.pav || '', br(r.f.dFech), r.s, r.val ? brl2(r.val) : ''])), styles: st, headStyles: hs, margin: mg, columnStyles: { 1: { cellWidth: 260 } } });
+  await saveFile(fileSafe(`Espelho de medicao ${m.nome || m.num} ${m.de} a ${m.ate}`) + '.pdf', doc.output('arraybuffer')); logA('exportou espelho de medição', 'mbm', m.id, 'PDF'); };
+ACT.apPendXls = async () => { const m = apMed(); const P = apPendencias(apCalc(m)); try { await saveFile(fileSafe(`Pendencias da medicao ${m.nome || m.num}`) + '.xlsx', toXlsx([{ name: 'Pendências', head: ['Casa', 'Pendência', 'Detalhe'], rows: P }])); } catch (e) { toast(e.message, 'err'); } };
+ACT.apPendPdf = async () => { const J = window.jspdf && window.jspdf.jsPDF; if (!J) return toast('A biblioteca de PDF não carregou. Recarregue a página.', 'err'); const m = apMed(); const P = apPendencias(apCalc(m));
+  const doc = new J({ orientation: 'portrait', unit: 'pt', format: 'a4' }); doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.text(`Pendências — ${m.nome || 'nº ' + m.num} (${br(m.de)} a ${br(m.ate)})`, 36, 40); doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text(`${P.length} pendência(s) · gerado em ${new Date().toLocaleString('pt-BR')}`, 36, 54);
+  doc.autoTable({ startY: 62, head: [['Casa', 'Pendência', 'Detalhe']], body: P, styles: { fontSize: 8, cellPadding: 2.5 }, headStyles: { fillColor: [29, 34, 39] }, margin: { left: 36, right: 36 }, columnStyles: { 2: { cellWidth: 260 } } });
+  await saveFile(fileSafe(`Pendencias da medicao ${m.nome || m.num}`) + '.pdf', doc.output('arraybuffer')); };
+ACT.apAcuXls = async () => { const m = apMed(); const A = apCalc(m); const ac = apAcum(m);
+  const cids = [...new Set(Object.keys(ac.porCasa).concat(A.casas.map(o => o.cid)))].filter(c => S.casa[c]);
+  const rows = cids.map(cid => { const o = A.casas.find(x => x.cid === cid); const a = ac.porCasa[cid] || { n: 0, v: 0, meds: [] }; return [S.casa[cid].ident, a.n, a.bm || 0, Math.round(a.v * 100) / 100, o ? o.nCont : 0, o ? Math.round(o.valor * 100) / 100 : 0, Math.round((a.v + (o ? o.valor : 0)) * 100) / 100, a.meds.join(', ')]; }).filter(r => r[1] || r[3] || r[4]);
+  try { await saveFile(fileSafe(`Acumulado de medicoes ate ${m.nome || m.num}`) + '.xlsx', toXlsx([{ name: 'Acumulado por casa', head: ['Casa', 'FVS medidas antes', 'Lajes em boletim', 'Valor anterior (R$)', 'FVS nesta medição', 'Valor atual (R$)', 'Acumulado (R$)', 'Medições anteriores'], rows }, { name: 'Medições', head: ['Nº', 'Nome', 'De', 'Até', 'Situação', 'Casas lançadas', 'FVS', 'Valor (R$)'], rows: apMeds().map(x => { const T = apTot(apCalc(x).casas); return [x.num, x.nome || '', br(x.de), br(x.ate), x.st, T.lanc, T.fvsCt, Math.round(T.valor * 100) / 100]; }) }])); } catch (e) { toast(e.message, 'err'); } };
+ACT.apHistXls = async () => { const rows = L('mba').flatMap(a => (a.hist || []).map(h => { const m = S.mbm[a.med] || {}; return [new Date(h.t).toLocaleString('pt-BR'), m.nome || 'nº ' + m.num, N('casa', a.casaId), h.de, h.para, h.por, h.obs || '']; }));
+  try { await saveFile('Historico de status das casas.xlsx', toXlsx([{ name: 'Histórico de status', head: ['Data/hora', 'Medição', 'Casa', 'De', 'Para', 'Por', 'Observação'], rows }])); } catch (e) { toast(e.message, 'err'); } };
+
+</script>
+<script>/* =====================================================================
+   INVENTÁRIO MESTRE DE BASES DE DADOS
+   Catálogo permanente de todas as planilhas e arquivos que alimentam o Gestão de Lajes.
+   - As bases do sistema vêm do catálogo abaixo (auditoria do projeto): importador, módulos que dependem,
+     como contar os registros, como achar inconsistências e de quantos em quantos dias precisa atualizar.
+   - O histórico de cada base sai da auditoria (cada importação grava data, quem e o arquivo).
+   - Coleção 'inv': bases cadastradas pelo usuário, arquivos registrados à mão, revisão e prazo de atualização.
+   ===================================================================== */
+const INV_ST = ['Não importada', 'Pendente de atualização', 'Atualizada', 'Processando', 'Importação com inconsistências', 'Necessita de revisão'];
+const INV_C = { 'Não importada': 'c-gry', 'Pendente de atualização': 'c-yel', 'Atualizada': 'c-ok', 'Processando': 'c-blue', 'Importação com inconsistências': 'c-red', 'Necessita de revisão': 'c-pur' };
+const INV_CAT = ['Cadastro', 'Produção e avanço', 'Qualidade (FVS)', 'Concreto', 'Medições e contrato', 'Planejamento', 'Materiais', 'Custos', 'Mapa e referência', 'Integração externa', 'Outros'];
+const invViaBase = () => S.cfg.imp ? { t: S.cfg.imp.t, arq: 'dados/frankfurt.json (base inicial)' } : null; // bases que vieram junto com a base inicial
+const invRg = p => sum(L('casa'), c => rgOf(c.id, p).length);
+/* catálogo por ARQUIVO DE ORIGEM: cada planilha aparece uma vez; "func" lista tudo o que ela alimenta.
+   Uma importação do arquivo atualiza todas essas funcionalidades de uma vez. */
+const INV_BASES = [
+  { k: 'base', nome: 'Base inicial do sistema (Jardins Frankfurt)', cat: 'Cadastro', arqPadrao: 'dados/frankfurt.json', desc: 'Carga inicial montada das planilhas da obra e embutida no sistema. Usada para cadastrar o empreendimento e completar o que falta.',
+    func: ['Empreendimento, 20 quadras e 600 casas (lote, tipologia, pavimentos, áreas)', 'Etapas construtivas e ciclos', 'Empresas, equipes e funcionários', 'Concretagens iniciais', 'Volumes e áreas de projeto iniciais', 'Orçamento inicial', 'Estoque e kits iniciais'],
+    mods: ['cad', 'org', 'etp', 'dash', 'avc', 'map', 'con', 'rep', 'prev', 'his', 'orc', 'mat'], act: 'impB', actD: { m: 'novos' }, logs: ['importou base'], conta: () => L('casa').length, un: 'casas', contas: [['quadras', () => L('quadra').length], ['etapas', () => L('etapa').length], ['equipes', () => L('equipe').length]], freq: 0, meta: () => S.cfg.imp ? { t: S.cfg.imp.t, arq: 'dados/frankfurt.json (' + (S.cfg.imp.modo || '') + ')' } : null },
+  { k: 'casas', nome: 'Planilha de casas (modelo de cadastro)', cat: 'Cadastro', arqPadrao: 'Modelo de casas.xlsx', desc: 'Modelo simples para incluir ou corrigir casas em lote.', func: ['Cadastro de casas (identificação, quadra, lote, tipologia, lajes)', 'Datas previstas das lajes'], mods: ['cad', 'map', 'avc'], act: 'impCasas', logs: [], logExato: ['importou'], conta: () => L('casa').length, un: 'casas', freq: 0, meta: invViaBase },
+  { k: 'conc', nome: 'CONTROLE DE CONCRETO – LAJES', cat: 'Concreto', arqPadrao: 'CONTROLE_DE_CONCRETO_-_LAJES.xlsx', desc: 'Uma planilha, duas abas lidas na mesma importação: Rastreabilidade (concretagens) e Quadra-Lote (volumes e áreas de projeto).',
+    func: ['Concretagens por casa e laje (aba Rastreabilidade)', 'Conclusão da etapa de concretagem no avanço', 'Escoramento: prazos de retirada', 'Concreto previsto × real e indicadores de concreto', 'Volumes e áreas de projeto por laje (aba Quadra-Lote)', 'Quantidades sugeridas da medição (área e volume)', 'Físico-financeiro (produzido)'],
+    mods: ['con', 'dash', 'avc', 'ff', 'his', 'ind', 'map', 'orc'], act: 'impConc', logs: ['importou rastreabilidade', 'importou volumes'], conta: () => L('conc').length, un: 'concretagens', contas: [['casas com volume de projeto', () => L('casa').filter(c => c.vol && Object.keys(c.vol).length).length]], freq: 7, meta: invViaBase },
+  { k: 'ctec', nome: 'Controle e Monitoramento de Concreto (laudos)', cat: 'Concreto', arqPadrao: 'Controle_e_Monitoramento_de_Concreto_-_Frankfurt.xlsx', desc: 'Aba Monitoramento – Concreto: resultados de rompimento ligados às concretagens pela NF.',
+    func: ['Controle tecnológico (laudos por concretagem)', 'Coluna Laudo nas concretagens', 'Alertas de laudo abaixo do fck NÃO LIBERADO'], mods: ['con', 'dash'], act: 'ctImp', logs: ['importou controle tecnológico'], conta: () => L('ctec').length, un: 'laudos', freq: 15,
+    incons: () => { const n = L('ctec').filter(r => !(r.conc || []).length).length; return n ? n + ' laudo(s) sem concretagem com a mesma NF' : ''; } },
+  { k: 'lajeSup', nome: 'LAJE SUPERIOR – acompanhamento diário', cat: 'Produção e avanço', arqPadrao: 'LAJE_SUPERIOR.xlsx', desc: 'Planilha do encarregado (aba LAJE SUPERIOR): código da etapa lançado por dia em cada casa.',
+    func: ['Avanço por código das lajes superiores', 'Etapa do dia e “Repetiu / Avançou” no Efetivo do dia', 'Dias parados na etapa', 'FVS, empresa e equipe por casa', 'Mapa do condomínio por código', 'Replanejamento e metas do mês'], mods: ['avc', 'dia', 'map', 'rep', 'dash', 'his'], act: 'impLajeXls', logs: ['importou controle diário', 'importou acompanhamento'], filtro: d => /SUPERIOR/i.test(d), conta: () => invRg('Superior'), un: 'registros diários', freq: 3 },
+  { k: 'lajeCob', nome: 'LAJE COBERTURA – acompanhamento diário', cat: 'Produção e avanço', arqPadrao: 'LAJE_COBERTURA.xlsx', desc: 'Mesmo modelo da laje superior, para a laje do pavimento superior (aba LAJE COBERTURA).',
+    func: ['Avanço por código das lajes de cobertura', 'Etapa do dia e “Repetiu / Avançou” no Efetivo do dia', 'Dias parados na etapa', 'FVS, empresa e equipe por casa', 'Mapa do condomínio por código', 'Replanejamento e metas do mês'], mods: ['avc', 'dia', 'map', 'rep', 'dash', 'his'], act: 'impLajeXls', logs: ['importou controle diário', 'importou acompanhamento'], filtro: d => /COBERTURA/i.test(d), conta: () => invRg('Cobertura'), un: 'registros diários', freq: 3 },
+  { k: 'mobuss', nome: 'Mobuss – Formulários Realizados', cat: 'Qualidade (FVS)', arqPadrao: 'FormularioRealizado_*.xlsx', desc: 'Exportação de formulários realizados do Mobuss. Uma importação grava a situação das FVS de laje e o histórico FVS a FVS da apuração de medições.',
+    func: ['Situação das FVS de laje por casa e pavimento (mapa de FVS)', 'Avanço e liberação das lajes para medição', 'Baixa de kits pelas FVS encerradas', 'Histórico FVS a FVS (Base 1 da apuração de medições)', 'Espelho de medição por período e controle de duplicidade', 'Relatório semanal de FVS encerradas'],
+    mods: ['map', 'avc', 'dash', 'his', 'rep', 'mat'], act: 'impMobuss', logs: ['importou FVS do Mobuss', 'importou histórico Mobuss'], conta: () => L('mbf').length || L('fvs').filter(f => f.origem && f.origem.tipo === 'mobuss').length, un: 'FVS no histórico', contas: [['FVS de laje no mapa', () => L('fvs').filter(f => f.origem && f.origem.tipo === 'mobuss').length]], freq: 7,
+    meta: () => { const i = L('mbi').sort((a, b) => b.t - a.t)[0]; if (i) return { t: i.t, arq: i.arq, por: i.por }; const fm = L('fvs').filter(f => f.origem && f.origem.tipo === 'mobuss').map(f => f.origem).sort((a, b) => String(b.dt).localeCompare(a.dt))[0]; return fm ? { t: new Date(fm.dt).getTime() || null, arq: fm.arq } : null; },
+    incons: () => { const p = MAPC().pend || {}; const a = (p.forms || []).length + (p.locais || []).length + (p.status || []).length; const b = L('mbf').filter(f => (f.inc || []).length).length; return [a ? a + ' formulário(s)/local(is)/situação(ões) sem mapeamento' : '', b ? b + ' FVS com casa, quadra ou local inconsistente' : ''].filter(Boolean).join(' · '); } },
+  { k: 'fis', nome: 'Controle de FVS – FRANKFURT (FVS físicas)', cat: 'Qualidade (FVS)', arqPadrao: 'Controle_de_FVS__FRANKFURT_REV02.xlsm', desc: 'Planilha de FVS em papel e correções (aba FVS correção), complementar ao Mobuss.', func: ['FVS físicas e correções no mapa de FVS', 'Situação das lajes sem FVS no Mobuss'], mods: ['map', 'avc'], act: 'impFisica', logs: ['importou FVS físicas'], conta: () => L('fvs').filter(f => f.origem && f.origem.tipo === 'fisica').length, un: 'FVS físicas', freq: 15 },
+  { k: 'med', nome: 'Relatório de medições do contrato (UAU)', cat: 'Medições e contrato', arqPadrao: 'Relatório de medições (.txt/.xlsx)', desc: 'Relatório de medições por “Código da medição”. Uma importação grava os boletins do contrato e a medição de cada laje.',
+    func: ['Boletins de medição do contrato MIX nº 217', 'Quantidade medida por laje (mapa de medições)', 'Lajes já medidas: bloqueio na apuração e no planejamento', 'Sugestão de quantidades por tipologia', 'Físico-financeiro (medido)', 'Medições pendentes no painel'],
+    mods: ['map', 'ff', 'dash'], act: 'impMedBm', logs: ['importou medições do contrato', 'importou medições'], conta: () => L('bm').length, un: 'boletins', contas: [['lajes com medição', () => L('med').length]], freq: 30 },
+  { k: 'ctr', nome: 'Contrato MIX nº 217 (resumo do contrato)', cat: 'Medições e contrato', arqPadrao: 'contrato_mix_1.pdf', desc: 'Resumo de Contrato de Serviço UAU, embutido no sistema. Ajustes de “medido antes do sistema” ficam salvos.', func: ['Itens, quantidades e preços unitários', 'Descontos (INSS, ISS, caução)', 'Valor estimado da apuração e dos boletins', 'Saldo do contrato'], mods: ['map', 'ff', 'orc'], embutida: true, conta: () => CTR().itens.length, un: 'itens', freq: 0, meta: () => ({ t: new Date('2026-12-14T12:00:00').getTime(), arq: 'contrato_mix_1.pdf (embutido)' }) },
+  { k: 'prev', nome: 'AVANÇO MODELO PREVISION × FVS', cat: 'Produção e avanço', arqPadrao: 'AVANÇO_MODELO_PREVISION_X_FVS.xlsx', desc: 'Aba Prevision: serviços acompanhados a 100% no Prevision.', func: ['“Acompanhado Prevision, sem FVS” (verde claro) no mapa', 'Situação dos serviços por casa'], mods: ['map', 'avc'], act: 'impPrev', logs: ['importou Prevision'], conta: () => L('prev').length, un: 'registros', freq: 7 },
+  { k: 'ppc', nome: 'PPC – Casas Jardins Frankfurt (semana)', cat: 'Planejamento', arqPadrao: 'PPC_-_Casas_Jardins_Frankfurt_-_semana.xlsx', desc: 'Programação semanal por casa e dia.', func: ['Programação semanal (PPC)', 'Casas programadas no acesso rápido do diário', 'Equipe prevista por casa'], mods: ['ppc', 'dia', 'avc'], act: 'impPPC', logs: ['importou PPC'], conta: () => L('ppc').length, un: 'atividades', freq: 7 },
+  { k: 'cen', nome: 'CENÁRIO 03 – REPLANEJAMENTO 2027', cat: 'Planejamento', arqPadrao: 'CENÁRIO_03_-_REPLANEJAMENTO_2027.xlsx', desc: 'Datas previstas por laje e ordem de entrega (embutido em dados/cenario03.json ou importado por planilha).', func: ['Datas previstas das lajes', 'Ordem de entrega no Diário e no Efetivo', 'Metas mensais e atrasos do replanejamento', 'Prazo de término das lajes e da obra', 'Previsão de produção e físico-financeiro previsto'], mods: ['rep', 'dash', 'dia', 'prev', 'ff'], act: 'cenXls', logs: ['aplicou cenário'], conta: () => L('casa').filter(c => c.seqPlan != null).length, un: 'casas no cronograma', freq: 30, meta: () => S.cfg.cen ? { t: S.cfg.cen.t, arq: ((S.cfg.cen.meta || {}).arquivo) || S.cfg.cen.nome } : null },
+  { k: 'est', nome: 'Estoque atual (almoxarifado)', cat: 'Materiais', arqPadrao: 'Estoque-atual.xlsx', desc: 'Relatório de estoque exportado do almoxarifado.', func: ['Saldo de materiais (vigotas, EPS, telas, aço)', 'Pedido semanal e alertas de estoque'], mods: ['mat'], act: 'impEst', logs: ['importou estoque atual'], conta: () => L('mat').length, un: 'materiais', freq: 7, meta: invViaBase },
+  { k: 'orc', nome: 'Planilha orçamentária', cat: 'Custos', arqPadrao: 'Planilha_Orcamentaria_com_Custo.xlsx', desc: 'Planilha orçamentária com custo unitário e total.', func: ['Orçamento por item', 'Preço unitário das medições por laje', 'Físico-financeiro (orçado)'], mods: ['orc', 'ff', 'map'], act: 'impOrc', logs: ['importou orçamento'], conta: () => L('orc').length, un: 'itens', freq: 60, meta: invViaBase },
+  { k: 'mapa', nome: 'Mapa do condomínio (implantação)', cat: 'Mapa e referência', arqPadrao: 'dados/mapa.json + mapa_base.jpg', desc: 'Implantação das quadras e lotes (MAPA FRANKFURT – LAJES e Mapa_Limpo.pdf), embutida no sistema.', func: ['Desenho das quadras e lotes nos mapas', 'Posição das casas no painel'], mods: ['map', 'avc', 'dash'], embutida: true, conta: () => L('quadra').length, un: 'quadras', freq: 0, meta: () => ({ t: null, arq: 'dados/mapa.json (embutido)' }) },
+  { k: 'datagate', nome: 'Consulta DataGate (ERP – dbo.Planilha)', cat: 'Integração externa', desc: 'Consulta SQL da planilha do ERP exposta pela API DataGate. Ainda não integrada: a chave de acesso não pode ficar na página; opção: importar o arquivo exportado da consulta.', func: ['Custos e medições do ERP (a definir)'], mods: ['orc', 'ff'], naoInteg: true, conta: () => 0, un: '', freq: 0 }
+];
+const invDocs = () => L('inv');
+const invCad = () => invDocs().filter(d => d.custom && !d.del).map(d => ({ k: d.id, nome: d.nome, cat: d.cat || 'Outros', desc: d.desc || '', mods: d.mods || [], func: d.func || [], custom: true, logs: [], conta: () => (d.arqs || []).length ? (+d.regs || 0) : 0, un: d.un || 'registros', freq: +d.freq || 0, arqPadrao: d.arqPadrao || '' }));
+const invTodas = () => INV_BASES.concat(invCad());
+const modNome = id => (MODS.find(m => m[0] === id) || [id, id])[1];
+/* histórico de importações de uma base (auditoria + arquivos registrados à mão) */
+function invAud() { return memo('invAud', () => { const out = []; Object.values(S.audit).forEach(doc => Object.values((doc && doc.e) || {}).forEach(e => { if (e && /^(importou|aplicou|registrou arquivo)/.test(e.a || '')) out.push(e); })); return out.sort((a, b) => b.t - a.t); }); }
+const invArq = e => e.f || ((String(e.d || '').match(/([^:·,]+?\.(xlsx|xlsm|xls|csv|txt|pdf|json|tsv))/i) || [])[1] || '').trim();
+const invQuem = u => !u || u === 'local' ? 'Este navegador' : (ST.names[u] || (S.usr[u] && (S.usr[u].nome || S.usr[u].email)) || u);
+function invHist(b) {
+  const d = S.inv[b.k] || {};
+  const au = invAud().filter(e => e.base === b.k || (b.logExato || []).includes(e.a) || (b.logs || []).some(l => (e.a || '').startsWith(l)))
+    .filter(e => !(b.logNao || []).some(l => (e.a || '').startsWith(l)))
+    .filter(e => !b.filtro || b.filtro((e.d || '') + ' ' + (e.f || '')))
+    .map(e => ({ t: e.t, por: invQuem(e.u), arq: invArq(e), det: e.d || '', a: e.a }));
+  const man = (d.arqs || []).map(a => ({ t: a.t, por: a.por, arq: a.nome, det: (a.tam ? Math.round(a.tam / 1024) + ' KB' : '') + (a.obs ? ' · ' + a.obs : '') + ' · registrado à mão', a: 'registrou arquivo' }));
+  // uma importação = um evento: registros gravados pelo mesmo arquivo em sequência (ex.: Mobuss → lajes + apuração) viram uma linha só
+  const out = []; au.concat(man).sort((x, y) => y.t - x.t).forEach(e => { const o = out[out.length - 1];
+    if (o && Math.abs(o.t - e.t) < 3 * 60e3 && (!o.arq || !e.arq || o.arq === e.arq) && o.por === e.por && e.a !== 'registrou arquivo') { o.det = e.det + ' · ' + o.det; o.arq = o.arq || e.arq; o.t = Math.max(o.t, e.t); } else out.push({ ...e }); });
+  return out;
+}
+/* situação de uma base */
+function invInfo(b) {
+  const d = S.inv[b.k] || {}; const h = invHist(b); const m = b.meta ? b.meta() : null; let n = 0; try { n = b.conta(); } catch (e) { n = 0; }
+  let ult = h[0] || (m ? { t: m.t, arq: m.arq, por: m.por || '—' } : null); if (ult && !ult.arq && m && m.arq) ult = { ...ult, arq: m.arq };
+  const freq = d.freq != null && d.freq !== '' ? +d.freq : b.freq; let inc = ''; try { inc = b.incons ? b.incons() : ''; } catch (e) { inc = ''; }
+  const proc = (TAB.invProc || {})[b.k] && Date.now() - TAB.invProc[b.k] < 10 * 60e3 && !(ult && ult.t > TAB.invProc[b.k]);
+  const dias = ult && ult.t ? Math.floor((Date.now() - ult.t) / 864e5) : null;
+  let st, why = '';
+  if (proc) { st = 'Processando'; why = 'importação iniciada ' + new Date(TAB.invProc[b.k]).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); }
+  else if (d.rev && d.rev.on) { st = 'Necessita de revisão'; why = d.rev.nota || ''; }
+  else if (b.naoInteg) { st = 'Necessita de revisão'; why = 'fonte identificada, ainda sem integração'; }
+  else if (!n && !ult) { st = 'Não importada'; why = b.embutida ? '' : 'nenhum arquivo importado'; }
+  else if (inc) { st = 'Importação com inconsistências'; why = inc; }
+  else if (!b.embutida && freq > 0 && (dias == null || dias > freq)) { st = 'Pendente de atualização'; why = dias == null ? 'sem registro da data de importação' : `última atualização há ${dias} dia(s) (prazo: ${freq})`; }
+  else if (!n && !b.embutida) { st = 'Não importada'; }
+  else st = 'Atualizada';
+  const extra = (b.contas || []).map(([l, f]) => { try { return [l, f()]; } catch (e) { return [l, 0]; } });
+  return { b, d, h, n, ult, st, why, freq, dias, inc, extra };
+}
+const invAll = () => invTodas().map(invInfo);
+
+/* =========================== TELA =========================== */
+VIEWS.inv = { html() {
+  const I = invAll(); const ed = can('cfg', 'e');
+  const k = { tot: I.length, imp: I.filter(x => x.n || x.ult).length, at: I.filter(x => x.st === 'Atualizada').length, pend: I.filter(x => x.st === 'Pendente de atualização' || x.st === 'Não importada').length, inc: I.filter(x => x.st === 'Importação com inconsistências').length, rev: I.filter(x => x.st === 'Necessita de revisão').length };
+  const t = tabs('inv', [['tab', 'Arquivos'], ['dep', 'Dependências arquivos × módulos'], ['hist', 'Histórico de importações']]);
+  const fc = TAB.invCat || '', fs = TAB.invSt || '';
+  const lista = I.filter(x => (!fc || x.b.cat === fc) && (!fs || x.st === fs));
+  const alertas = I.filter(x => ['Pendente de atualização', 'Importação com inconsistências', 'Necessita de revisão'].includes(x.st) || (x.st === 'Não importada' && !x.b.embutida));
+  return `<div class="kpis"><div class="kpi"><span>Arquivos de origem</span><b>${k.tot}</b></div><div class="kpi"><span>Arquivos importados</span><b>${k.imp}</b></div><div class="kpi good"><span>Atualizados</span><b>${k.at}</b></div><div class="kpi ${k.pend ? 'bad' : ''}"><span>Pendentes</span><b>${k.pend}</b><small>não importados ou desatualizados</small></div><div class="kpi ${k.inc ? 'bad' : ''}"><span>Com inconsistências</span><b>${k.inc}</b></div><div class="kpi"><span>Precisam de revisão</span><b>${k.rev}</b></div></div>
+  ${alertas.length ? `<div class="note" style="margin-bottom:10px"><b>⚠ ${alertas.length} arquivo(s) pedem atenção:</b> ${alertas.map(x => `<a href="#" data-a="invVer" data-k="${esc(x.b.k)}">${esc(x.b.nome)}</a> (${esc(x.st.toLowerCase())})`).join(' · ')}</div>` : ''}
+  ${t.html}${t.cur === 'dep' ? invDepHtml(I) : t.cur === 'hist' ? invHistHtml(I) : `<div class="card"><div class="row" style="gap:8px;flex-wrap:wrap"><h2 style="margin:0">Central de importação · um item por arquivo de origem</h2><span class="sp"></span>
+    <label class="small">Categoria<select data-c="invCat"><option value="">Todas</option>${INV_CAT.map(c => `<option ${c === fc ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label><label class="small">Situação<select data-c="invSt"><option value="">Todas</option>${INV_ST.map(s => `<option ${s === fs ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+    <button data-a="invXls">Exportar Excel</button>${ed ? '<button class="pri" data-a="invNova">+ Cadastrar arquivo de origem</button>' : ''}</div>
+    <p class="mute small">Cada planilha aparece uma vez só. Ao importar ou atualizar o arquivo, o sistema grava tudo o que ele alimenta (veja “Alimenta” e Detalhes), sem precisar importar de novo em outro módulo. A situação é calculada pelos registros, pelo histórico e pelo prazo de atualização de cada arquivo.</p></div>
+  ${INV_CAT.filter(c => lista.some(x => x.b.cat === c)).map(c => `<h3 style="margin:14px 0 6px">${esc(c)} <span class="mute small" style="font-weight:400">${lista.filter(x => x.b.cat === c).length} arquivo(s)</span></h3>
+  <div class="tbl"><table class="compact wrapth" style="width:100%;table-layout:fixed"><colgroup><col style="width:30%"><col style="width:20%"><col style="width:17%"><col style="width:10%"><col style="width:13%"><col style="width:10%"></colgroup><thead><tr><th>Arquivo de origem</th><th>Alimenta</th><th>Última atualização</th><th class="n">Registros</th><th>Situação</th><th></th></tr></thead><tbody>
+  ${lista.filter(x => x.b.cat === c).map(x => `<tr><td><a href="#" data-a="invVer" data-k="${esc(x.b.k)}"><b>${esc(x.b.nome)}</b></a>${x.b.custom ? ' <span class="chip">cadastrada</span>' : ''}${x.b.embutida ? ' <span class="chip">embutida</span>' : ''}<div class="small mute">${esc(x.b.desc.length > 120 ? x.b.desc.slice(0, 118) + '…' : x.b.desc)}</div></td>
+    <td class="small" title="${esc((x.b.func || []).join('\n'))}"><b>${(x.b.func || []).length}</b> funcionalidade(s) em <b>${x.b.mods.length}</b> módulo(s)<div class="mute">${esc(x.b.mods.slice(0, 3).map(modNome).join(', '))}${x.b.mods.length > 3 ? ' +' + (x.b.mods.length - 3) : ''}</div></td>
+    <td class="small">${x.ult && x.ult.t ? new Date(x.ult.t).toLocaleDateString('pt-BR') + (x.dias != null ? ` · há ${x.dias} d` : '') : '—'}<div class="mute" style="word-break:break-all">${esc((x.ult && x.ult.arq) || (x.b.arqPadrao ? 'modelo: ' + x.b.arqPadrao : ''))}</div>${x.ult && x.ult.por && x.ult.por !== '—' ? `<div class="mute">${esc(x.ult.por)}</div>` : ''}</td>
+    <td class="n">${nf(x.n, 0)}<div class="mute small">${esc(x.b.un || '')}</div>${(x.extra || []).map(([l, v]) => `<div class="mute small">${nf(v, 0)} ${esc(l)}</div>`).join('')}</td>
+    <td>${chipS(x.st, INV_C)}${x.why ? `<div class="small mute">${esc(x.why)}</div>` : ''}</td>
+    <td><div class="row" style="gap:4px;flex-wrap:wrap">${invBotao(x)}<button class="sm ghost" data-a="invVer" data-k="${esc(x.b.k)}">Detalhes</button></div></td></tr>`).join('')}</tbody></table></div>`).join('') || '<div class="card empty">Nenhum arquivo nesses filtros.</div>'}`}`;
+} };
+function invBotao(x) {
+  const b = x.b; if (b.naoInteg) return '<span class="small mute">sem importador</span> ';
+  if (b.embutida) return '<span class="small mute">embutida</span> ';
+  if (b.custom || !b.act) return can('cfg', 'e') ? `<button class="sm" data-a="invReg" data-k="${esc(b.k)}">Registrar arquivo</button> ` : '';
+  return `<button class="sm pri" data-a="invImp" data-k="${esc(b.k)}">${x.n || x.ult ? 'Atualizar' : 'Importar'}</button> ${b.k === 'casas' ? '<button class="sm" data-a="modCasas">Baixar modelo</button> ' : ''}`;
+}
+ACT.nav = t => { closeModal(); location.hash = t.dataset.m; };
+CHG.invCat = t => { TAB.invCat = t.value; render(); };
+CHG.invSt = t => { TAB.invSt = t.value; render(); };
+/* importar/atualizar pela linha do inventário: chama o importador do próprio módulo */
+ACT.invImp = t => { const b = invTodas().find(x => x.k === t.dataset.k); if (!b || !b.act || !ACT[b.act]) return toast('Esta base não tem importador.', 'err');
+  const imp = b.mods.map(modNome); TAB.invProc = TAB.invProc || {}; TAB.invProc[b.k] = Date.now();
+  toast(`Importando “${b.nome}”: atualiza ${(b.func || []).length} funcionalidade(s) em ${imp.join(', ')}.`);
+  try { ACT[b.act]({ dataset: { ...(b.actD || {}) } }); } catch (e) { toast(e.message, 'err'); }
+  setTimeout(() => { if (TAB.invProc && TAB.invProc[b.k]) { delete TAB.invProc[b.k]; if (location.hash.slice(1) === 'inv') render(); } }, 10 * 60e3); };
+/* detalhe de uma base */
+ACT.invVer = t => { const x = invAll().find(i => i.b.k === t.dataset.k); if (!x) return; const b = x.b; const ed = can('cfg', 'e');
+  const outras = invTodas().filter(o => o.k !== b.k && o.mods.some(m => b.mods.includes(m)));
+  modal(b.nome, `<div class="row" style="gap:8px;flex-wrap:wrap">${chipS(x.st, INV_C)}<span class="chip">${esc(b.cat)}</span>${b.embutida ? '<span class="chip">embutida no sistema</span>' : ''}<span class="sp"></span>${invBotao(x)}</div>
+    <p>${esc(b.desc)}</p>${x.why ? `<p class="small"><b>Situação:</b> ${esc(x.why)}</p>` : ''}
+    <div class="kpis"><div class="kpi"><span>Registros</span><b>${nf(x.n, 0)}</b><small>${esc(b.un || '')}</small></div><div class="kpi"><span>Última atualização</span><b style="font-size:17px">${x.ult && x.ult.t ? new Date(x.ult.t).toLocaleDateString('pt-BR') : '—'}</b><small>${esc((x.ult && x.ult.por) || '')}</small></div><div class="kpi"><span>Prazo de atualização</span><b>${x.freq ? x.freq + ' dia(s)' : '—'}</b><small>${x.freq ? '' : 'base estável'}</small></div><div class="kpi"><span>Importações registradas</span><b>${x.h.length}</b></div></div>
+    ${(b.func || []).length ? `<h3>O que este arquivo alimenta (${b.func.length})</h3><ul class="small">${b.func.map(f => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}${(x.extra || []).length ? `<p class="small">${x.extra.map(([l, v]) => `<b>${nf(v, 0)}</b> ${esc(l)}`).join(' · ')}</p>` : ''}
+    <h3>Módulos atualizados por uma importação</h3><p>${b.mods.map(m => `<span class="chip c-blue" style="margin:2px">${esc(modNome(m))}</span>`).join('')}</p>
+    ${outras.length ? `<p class="small mute">Outros arquivos que alimentam os mesmos módulos: ${outras.map(o => esc(o.nome)).join(' · ')}</p>` : ''}
+    <h3>Arquivos vinculados</h3><ul class="small">${[...new Set(x.h.map(h => h.arq).filter(Boolean))].slice(0, 15).map(a => `<li>${esc(a)}${x.ult && x.ult.arq === a ? ' <b>(atual)</b>' : ''}</li>`).join('') || (b.arqPadrao ? `<li>${esc(b.arqPadrao)} <span class="mute">(arquivo de referência)</span></li>` : '<li class="mute">Nenhum arquivo vinculado.</li>')}</ul>
+    <h3>Histórico de importações</h3><div class="tbl"><table class="compact"><thead><tr><th>Data</th><th>Responsável</th><th>Arquivo</th><th>Detalhe</th></tr></thead><tbody>${x.h.slice(0, 50).map(h => `<tr><td class="small">${new Date(h.t).toLocaleString('pt-BR')}</td><td class="small">${esc(h.por)}</td><td class="small">${esc(h.arq || '—')}</td><td class="small">${esc(h.det)}</td></tr>`).join('') || '<tr><td colspan="4" class="mute">Nenhuma importação registrada (as importações passam a ficar registradas aqui).</td></tr>'}</tbody></table></div>
+    ${ed ? `<h3>Controle</h3><div class="form"><div class="f"><label for="invFq">Prazo de atualização (dias, 0 = estável)</label><input id="invFq" type="number" min="0" value="${esc(x.freq)}"></div><div class="f"><label class="ck"><input type="checkbox" id="invRv" ${x.d.rev && x.d.rev.on ? 'checked' : ''}> Necessita de revisão</label></div><div class="f full"><label for="invRn">Nota da revisão</label><input id="invRn" value="${esc((x.d.rev && x.d.rev.nota) || '')}" placeholder="O que precisa ser revisto nesta base"></div></div>
+    <div class="row" style="gap:6px"><button class="pri" data-a="invSalvar" data-k="${esc(b.k)}">Salvar controle</button><button data-a="invReg" data-k="${esc(b.k)}">Registrar arquivo recebido</button>${b.custom ? `<button class="dng" data-a="invDel" data-k="${esc(b.k)}">Excluir base cadastrada</button>` : ''}</div>` : ''}`, { wide: true }); };
+ACT.invSalvar = async t => { if (!need('cfg')) return; const k = t.dataset.k; const d = S.inv[k] || { id: k };
+  await put('inv', { ...d, id: k, freq: $('#invFq').value === '' ? null : +$('#invFq').value, rev: { on: $('#invRv').checked, nota: $('#invRn').value.trim(), por: apUser(), t: Date.now() } }); logA('alterou controle da base', 'inv', k, `prazo ${$('#invFq').value} · revisão ${$('#invRv').checked ? 'sim' : 'não'}`); closeModal(); toast('Controle da base salvo.'); };
+/* registrar um arquivo recebido (bases sem importador ou para manter o vínculo do arquivo) */
+ACT.invReg = t => { if (!need('cfg')) return; const k = t.dataset.k; const b = invTodas().find(x => x.k === k); pickFile('*', async (buf, file) => {
+  const obs = await apPedeObs('Registrar arquivo', `${esc(file.name)} (${Math.round(file.size / 1024)} KB) fica vinculado à base <b>${esc(b.nome)}</b> com data e responsável. O conteúdo não é lido por esta ação.`, false); if (obs == null) return;
+  const d = S.inv[k] || { id: k };
+  await put('inv', { ...d, id: k, arqs: (d.arqs || []).concat([{ nome: file.name, tam: file.size, t: Date.now(), por: apUser(), obs }]).slice(-50) });
+  logA('registrou arquivo da base', 'inv', k, `${b.nome}: ${file.name}`); toast('Arquivo registrado na base.'); }); };
+ACT.invNova = () => { if (!need('cfg')) return; modal('Cadastrar novo arquivo de origem', `<div class="form"><div class="f full"><label class="req" for="ivN">Nome da base</label><input id="ivN" placeholder="Ex.: Planilha de entregas de vigotas"></div>
+  <div class="f"><label for="ivC">Categoria</label><select id="ivC">${INV_CAT.map(c => `<option>${esc(c)}</option>`).join('')}</select></div><div class="f"><label for="ivF">Prazo de atualização (dias)</label><input id="ivF" type="number" min="0" value="30"></div>
+  <div class="f full"><label for="ivD">Finalidade e descrição</label><textarea id="ivD"></textarea></div><div class="f full"><label for="ivFn">O que alimenta (uma funcionalidade por linha)</label><textarea id="ivFn"></textarea></div><div class="f full"><label for="ivA">Arquivo de referência</label><input id="ivA" placeholder="Nome do arquivo ou de onde vem (sistema, e-mail, pasta)"></div>
+  <div class="f full"><label>Módulos que dependem</label><div class="row" style="gap:4px 12px;flex-wrap:wrap">${MODS.filter(m => m[0] !== 'inv').map(m => `<label class="ck small"><input type="checkbox" class="ivM" value="${esc(m[0])}"> ${esc(m[1])}</label>`).join('')}</div></div>
+  <div class="f"><label for="ivU">Unidade dos registros</label><input id="ivU" value="registros"></div><div class="f"><label for="ivR">Quantidade de registros (informada)</label><input id="ivR" type="number" min="0"></div></div><div class="formerr" id="ivErr" hidden></div>`,
+  { foot: `<button data-a="mclose">Cancelar</button><button class="pri" id="ivOk">Cadastrar</button>` });
+  $('#ivOk').onclick = async () => { const nome = $('#ivN').value.trim(); if (!nome) { $('#ivErr').hidden = false; $('#ivErr').textContent = 'Informe o nome do arquivo de origem.'; return; }
+    const id = 'u' + uid(); await put('inv', { id, custom: true, nome, cat: $('#ivC').value, freq: +$('#ivF').value || 0, desc: $('#ivD').value.trim(), arqPadrao: $('#ivA').value.trim(), mods: $$('.ivM').filter(c => c.checked).map(c => c.value), func: $('#ivFn').value.split('\n').map(x => x.trim()).filter(Boolean), un: $('#ivU').value.trim() || 'registros', regs: +$('#ivR').value || 0, criada: Date.now(), por: apUser() });
+    logA('cadastrou base de dados', 'inv', id, nome); closeModal(); toast('Base cadastrada no inventário.'); }; };
+ACT.invDel = async t => { if (!need('cfg')) return; const d = S.inv[t.dataset.k]; if (!d || !d.custom) return; if (!(await confirmBox('Excluir base cadastrada', `Tirar <b>${esc(d.nome)}</b> do inventário? O histórico fica na auditoria.`, 'Excluir'))) return; await patch('inv', d.id, { del: true }); logA('excluiu base do inventário', 'inv', d.id, d.nome); toast('Base excluída.'); };
+/* dependências bases × módulos */
+function invDepHtml(I) { const mods = MODS.filter(m => m[0] !== 'inv' && I.some(x => x.b.mods.includes(m[0])));
+  return `<div class="card"><h2>Dependência entre arquivos e módulos</h2><p class="mute small">● a base alimenta o módulo. A cor do ponto é a situação da base: um módulo com ponto vermelho ou amarelo está usando dados que precisam de atualização.</p>
+  <div class="tbl"><table class="compact"><thead><tr><th>Arquivo de origem</th>${mods.map(m => `<th class="n" style="writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap;font-size:11px">${esc(m[1])}</th>`).join('')}</tr></thead><tbody>
+  ${I.map(x => `<tr><td class="small"><a href="#" data-a="invVer" data-k="${esc(x.b.k)}">${esc(x.b.nome)}</a></td>${mods.map(m => `<td class="n">${x.b.mods.includes(m[0]) ? `<span title="${esc(x.st)}" style="color:${x.st === 'Atualizada' ? 'var(--ok)' : x.st === 'Pendente de atualização' ? '#d9a400' : x.st === 'Não importada' ? 'var(--gry)' : x.st === 'Processando' ? 'var(--blue)' : x.st === 'Necessita de revisão' ? 'var(--pur)' : 'var(--red)'};font-size:16px">●</span>` : ''}</td>`).join('')}</tr>`).join('')}
+  <tr><td class="small"><b>Arquivos com pendência</b></td>${mods.map(m => { const n = I.filter(x => x.b.mods.includes(m[0]) && x.st !== 'Atualizada').length; return `<td class="n small" style="color:${n ? 'var(--red)' : 'var(--ok)'}"><b>${n}</b></td>`; }).join('')}</tr></tbody></table></div></div>
+  <div class="card"><h2>Por módulo: quais arquivos precisam estar em dia</h2><div class="grid g2">${mods.map(m => { const bs = I.filter(x => x.b.mods.includes(m[0])); return `<div><b>${esc(m[1])}</b><ul class="small" style="margin:4px 0 10px">${bs.map(x => `<li>${esc(x.b.nome)} ${chipS(x.st, INV_C)}</li>`).join('')}</ul></div>`; }).join('')}</div></div>`; }
+function invHistHtml(I) { const rows = I.flatMap(x => x.h.map(h => ({ ...h, b: x.b }))).sort((a, b) => b.t - a.t);
+  return `<div class="card"><h2>Histórico de importações (${rows.length})</h2><div class="tbl"><table class="compact"><thead><tr><th>Data</th><th>Base</th><th>Arquivo</th><th>Responsável</th><th>Detalhe</th></tr></thead><tbody>${rows.slice(0, 300).map(h => `<tr><td class="small">${new Date(h.t).toLocaleString('pt-BR')}</td><td class="small">${esc(h.b.nome)}</td><td class="small">${esc(h.arq || '—')}</td><td class="small">${esc(h.por)}</td><td class="small">${esc(h.det)}</td></tr>`).join('') || '<tr><td colspan="5" class="mute">Nenhuma importação registrada ainda.</td></tr>'}</tbody></table></div></div>`; }
+ACT.invXls = async () => { const I = invAll();
+  try { await saveFile('Central de importacao ' + TODAY() + '.xlsx', toXlsx([
+    { name: 'Inventário', head: ['Arquivo de origem', 'Categoria', 'Finalidade', 'O que alimenta', 'Módulos que dependem', 'Último arquivo', 'Última atualização', 'Responsável', 'Registros', 'Unidade', 'Prazo (dias)', 'Situação', 'Motivo'], rows: I.map(x => [x.b.nome, x.b.cat, x.b.desc, (x.b.func || []).join('; '), x.b.mods.map(modNome).join(', '), (x.ult && x.ult.arq) || '', x.ult && x.ult.t ? new Date(x.ult.t).toLocaleString('pt-BR') : '', (x.ult && x.ult.por) || '', x.n, x.b.un || '', x.freq || '', x.st, x.why]) },
+    { name: 'Dependências', head: ['Arquivo de origem'].concat(MODS.filter(m => m[0] !== 'inv').map(m => m[1])), rows: I.map(x => [x.b.nome].concat(MODS.filter(m => m[0] !== 'inv').map(m => x.b.mods.includes(m[0]) ? 'X' : ''))) },
+    { name: 'Histórico', head: ['Data', 'Arquivo de origem', 'Arquivo importado', 'Responsável', 'Detalhe'], rows: I.flatMap(x => x.h.map(h => [new Date(h.t).toLocaleString('pt-BR'), x.b.nome, h.arq || '', h.por, h.det])) }])); } catch (e) { toast(e.message, 'err'); } };
+
+</script>
 <script>boot();
 </script>
 <script>if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(function () {});

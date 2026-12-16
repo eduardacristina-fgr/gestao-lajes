@@ -3,7 +3,7 @@
    - Bibliotecas e fontes: usa a cópia guardada e atualiza quando há rede.
    - Banco do Hydra (dados.hydra.fgr.com.br): nunca guardado aqui; o próprio
      sistema guarda os lançamentos no aparelho e sincroniza quando a rede volta. */
-const CACHE = 'gestao-lajes-v1';
+const CACHE = 'gestao-lajes-v2';
 const PAGINA = '/index.html';
 
 self.addEventListener('install', e => {
