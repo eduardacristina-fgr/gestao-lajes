@@ -5994,13 +5994,55 @@ function rastPintaRegiao(k, id) { const cams = rastCams(k); if (!cams.length) re
 const rastClipD = m => [...(m.contorno || []), ...(m.furos || [])].map(pts => 'M' + pts.map(q => q.join(',')).join('L') + 'Z').join(' ');
 const rastClipId = m => 'rclip' + String(m.titulo).replace(/[^A-Za-z0-9]/g, '');
 const rastNaPlanta = (m, pt) => (m.contorno || []).some(c => rastDentro(pt, c)) && !(m.furos || []).some(f => rastDentro(pt, f));
+const rastLinhas = k => (k && Array.isArray(k.linhas)) ? k.linhas.filter(Boolean) : [];
+const rastBaldes = k => (k && Array.isArray(k.baldes)) ? k.baldes.filter(Boolean) : [];
+function rastParedes(k, m) {
+  const cv = document.createElement('canvas'); cv.width = m.w; cv.height = m.h; const g = cv.getContext('2d');
+  g.fillStyle = '#000'; g.fillRect(0, 0, m.w, m.h); g.fillStyle = '#fff'; g.fill(new Path2D(rastClipD(m)), 'evenodd');
+  g.strokeStyle = '#000'; g.lineJoin = 'round'; g.lineCap = 'round';
+  g.lineWidth = 3; m.paineis.forEach(p => g.stroke(new Path2D('M' + p.pts.map(q => q.join(',')).join('L') + 'Z')));
+  g.lineWidth = 5; rastLinhas(k).forEach(l => { const pts = rastPtsArr(l.p); if (pts.length < 2) return; g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); pts.slice(1).forEach(q => g.lineTo(q[0], q[1])); g.stroke(); });
+  const d = g.getImageData(0, 0, m.w, m.h).data; const W = new Uint8Array(m.w * m.h); for (let i = 0; i < W.length; i++) W[i] = d[i * 4] < 128 ? 1 : 0; return W;
+}
+function rastFlood(W, w, h, x, y) {
+  x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= w || y >= h) return null; let s = y * w + x;
+  if (W[s]) { let ok = false; for (let r = 1; r <= 5 && !ok; r++) for (let dy = -r; dy <= r && !ok; dy++) for (let dx = -r; dx <= r && !ok; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < w && yy < h && !W[yy * w + xx]) { s = yy * w + xx; ok = true; } } if (!ok) return null; }
+  const M = new Uint8Array(w * h); const st = [s]; M[s] = 1;
+  while (st.length) { const i = st.pop(); const xx = i % w; if (xx > 0 && !M[i - 1] && !W[i - 1]) { M[i - 1] = 1; st.push(i - 1); } if (xx < w - 1 && !M[i + 1] && !W[i + 1]) { M[i + 1] = 1; st.push(i + 1); } if (i >= w && !M[i - w] && !W[i - w]) { M[i - w] = 1; st.push(i - w); } if (i + w < w * h && !M[i + w] && !W[i + w]) { M[i + w] = 1; st.push(i + w); } }
+  return M;
+}
+let RAST_FILL = { key: '', url: '' };
+function rastFillUrl(k, m) {
+  const b = rastBaldes(k); if (!b.length) return '';
+  const key = k.id + '|' + m.titulo + '|' + JSON.stringify(rastLinhas(k)) + '|' + JSON.stringify(b) + '|' + JSON.stringify(rastCams(k).map(c => [c.n, c.cor]));
+  if (RAST_FILL.key === key) return RAST_FILL.url;
+  const W = rastParedes(k, m); const cv = document.createElement('canvas'); cv.width = m.w; cv.height = m.h; const g = cv.getContext('2d'); const img = g.createImageData(m.w, m.h);
+  b.forEach(sd => { const M = rastFlood(W, m.w, m.h, sd.x, sd.y); if (!M) return; const hx = rastCor(sd.n).replace('#', ''); const r = parseInt(hx.slice(0, 2), 16), gg = parseInt(hx.slice(2, 4), 16), bb = parseInt(hx.slice(4, 6), 16);
+    for (let i = 0; i < M.length; i++) if (M[i]) { const o = i * 4; img.data[o] = r; img.data[o + 1] = gg; img.data[o + 2] = bb; img.data[o + 3] = 255; } });
+  g.putImageData(img, 0, 0); RAST_FILL = { key, url: cv.toDataURL('image/png') }; return RAST_FILL.url;
+}
+/* clique para pintar (balde): área delimitada antiga tem prioridade; senão preenche o vão */
+function rastClique(k, pt) {
+  const m = rastMapa(S.casa[k.casaId], k.pav); if (!m) return;
+  const limpar = RAST.modo === 'limpar'; const cams = rastCams(k);
+  if (!limpar && !cams.length) return toast('Cadastre o caminhão (betonada) antes de pintar.', 'err');
+  if (!limpar && !cams.find(c => c.n === RAST.cam)) RAST.cam = cams[0].n;
+  const ar = rastAreas(k).slice().reverse().find(a => rastDentro(pt, rastPtsArr(a.p))); if (ar) return rastPintaRegiao(k, ar.id);
+  if (!rastNaPlanta(m, pt)) return toast('Fora da planta: clique dentro da laje.', 'err');
+  const W = rastParedes(k, m); const M = rastFlood(W, m.w, m.h, pt[0], pt[1]); if (!M) return toast('Clique um pouco mais para dentro do vão, longe das linhas.', 'err');
+  const resto = rastBaldes(k).filter(sd => !M[Math.round(sd.y) * m.w + Math.round(sd.x)]);
+  const novo = limpar ? resto : resto.concat([{ x: Math.round(pt[0]), y: Math.round(pt[1]), n: RAST.cam }]);
+  const pn = m.paineis.find(p => rastDentro(pt, p.pts)); const r = pn && (k.rast || {})[pn.id] ? { rast: { [pn.id]: null } } : {};
+  if (!limpar && novo.length === rastBaldes(k).length && JSON.stringify(novo) === JSON.stringify(rastBaldes(k))) return;
+  patch('conc', k.id, { baldes: novo, ...r }).catch(() => { });
+}
 const rastPts = pts => pts.map(p => p.join(',')).join(' ');
 const rastCentro = pts => { const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]); return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]; };
 function rastStatus(k) {
   const casa = k && S.casa[k.casaId]; const m = rastMapa(casa, k && k.pav); if (!m) return null;
   const r = (k && k.rast) || {}; const n = m.paineis.filter(p => r[p.id]).length;
   const na = rastAreas(k).filter(a => r[a.id]).length;
-  return { n: n + na, tot: m.paineis.length, cams: rastCams(k).length, tr: rastTracos(k).length };
+  return { n: n + na, tot: m.paineis.length, cams: rastCams(k).length, tr: rastTracos(k).length + rastBaldes(k).length };
 }
 (function () {
   try {
@@ -6015,7 +6057,7 @@ function rastStatus(k) {
 .rcam .tx{flex:1;min-width:0;line-height:1.3}
 .rsw{width:42px;height:42px;min-height:42px;border-radius:50%;color:#fff;font-weight:700;border:0;flex:none;padding:0;font-size:16px}
 .rastbar{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
-.rastsvg.desenha{touch-action:none;cursor:crosshair}
+.rastsvg.desenha{touch-action:none;cursor:crosshair}.rastsvg.balde{cursor:cell}
 .ra.ed,.rp.ed{cursor:pointer}.ra.ed:hover polygon,.ra.ed:focus polygon{stroke-width:5}.ra.del:hover polygon{stroke:#c92a2a;stroke-width:5;fill:#c92a2a;fill-opacity:.25}
 .rtool{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 8px}.rtool button.on{background:var(--acc);border-color:var(--acc);color:#fff}
 .rastcap{margin-top:8px;padding:8px 10px;border-radius:7px;background:light-dark(#f1f3f5,#23282d);font-size:13.5px;text-align:center}
@@ -6050,42 +6092,46 @@ function rastHtml() {
 function rastMapaHtml(casa, k, m, ed) {
   const pinta = k.rast || {}; const cams = rastCams(k); RAST_CK = cams;
   if (cams.length && !cams.find(c => c.n === RAST.cam)) RAST.cam = cams[0].n;
-  const desenha = ed && (RAST.modo === 'ret' || RAST.modo === 'poli' || RAST.modo === 'laco' || RAST.modo === 'borr' || (RAST.modo === 'livre' && cams.length)); const clic = ed && (RAST.modo === 'pintar' || RAST.modo === 'limpar') && cams.length; const apaga = ed && RAST.modo === 'apagar';
+  const desenha = ed && (RAST.modo === 'ret' || RAST.modo === 'poli' || RAST.modo === 'linha' || RAST.modo === 'borr' || (RAST.modo === 'livre' && cams.length)); const clic = ed && (RAST.modo === 'pintar' || RAST.modo === 'limpar') && cams.length; const apaga = ed && RAST.modo === 'apagar';
   const tracos = rastTracos(k); const porCam = groupBy(tracos, t => t.n); const areas = rastAreas(k);
-  const regiao = (id, pts, cls) => { const n = pinta[id]; const c = n ? rastCor(n) : (cls === 'ra' ? '#343a40' : '#1c6fc1'); const [cx, cy] = rastCentro(pts); const act = cls === 'ra' && apaga ? ` data-a="rastDelArea" data-p="${esc(id)}" tabindex="0"` : clic ? ` data-a="rastPint" data-p="${esc(id)}" tabindex="0"` : '';
+  const regiao = (id, pts, cls) => { const n = pinta[id]; const c = n ? rastCor(n) : (cls === 'ra' ? '#343a40' : '#1c6fc1'); const [cx, cy] = rastCentro(pts); const act = cls === 'ra' && apaga ? ` data-a="rastDelArea" data-p="${esc(id)}" tabindex="0"` : clic && cls === 'ra' ? ` data-a="rastPint" data-p="${esc(id)}" tabindex="0"` : '';
     return `<g class="${cls}${act ? ' ed' : ''}${cls === 'ra' && apaga ? ' del' : ''}"${act}><polygon points="${rastPts(pts)}" fill="${n ? c : '#ffffff'}" fill-opacity="${n ? (cls === 'ra' ? 0.9 : 0.55) : 0.01}" stroke="${c}" stroke-width="${n ? 2 : 2.5}"${n ? '' : ' stroke-dasharray="8 5"'}/>${n ? `<text x="${cx}" y="${cy + (cls === 'rp' ? 46 : 10)}" text-anchor="middle" class="rpt">C${n}</text>` : ''}<title>${cls === 'rp' ? 'Painel ' + esc(id) : 'Área delimitada'}${n ? ' · caminhão ' + n : ''}</title></g>`; };
   const pol = RAST.poli || [];
-  const svg = `<svg viewBox="0 0 ${m.w} ${m.h}" class="rastsvg${desenha ? ' desenha' : ''}" data-conc="${esc(k.id)}" data-modo="${desenha ? RAST.modo : ''}" role="img" aria-label="Mapa de rastreabilidade ${esc(m.titulo)}">
+  const svg = `<svg viewBox="0 0 ${m.w} ${m.h}" class="rastsvg${desenha ? ' desenha' : ''}${clic ? ' balde' : ''}" data-conc="${esc(k.id)}" data-modo="${desenha ? RAST.modo : ''}" role="img" aria-label="Mapa de rastreabilidade ${esc(m.titulo)}">
     <defs><clipPath id="${rastClipId(m)}"><path d="${rastClipD(m)}" clip-rule="evenodd"/></clipPath></defs>
     <image href="${m.img}" x="0" y="0" width="${m.w}" height="${m.h}"/>
     ${m.vazios.map(v => `<polygon points="${rastPts(v)}" fill="rgba(0,0,0,.06)"/>`).join('')}
     ${m.paineis.map(p => regiao(p.id, p.pts, 'rp')).join('')}
-    <g clip-path="url(#${rastClipId(m)})">${areas.map(a => regiao(a.id, rastPtsArr(a.p), 'ra')).join('')}
+    <g clip-path="url(#${rastClipId(m)})">${(() => { const u = rastFillUrl(k, m); return u ? `<image href="${u}" x="0" y="0" width="${m.w}" height="${m.h}" opacity=".62" style="pointer-events:none"/>` : ''; })()}
+    ${rastBaldes(k).map(b => `<text x="${b.x}" y="${b.y + 10}" text-anchor="middle" class="rpt" style="font-size:26px">C${b.n}</text>`).join('')}
+    ${rastLinhas(k).map(l => `<polyline points="${esc(l.p)}" fill="none" stroke="#212529" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none"/>`).join('')}
+    ${areas.map(a => regiao(a.id, rastPtsArr(a.p), 'ra')).join('')}
     ${Object.entries(porCam).map(([n, ts]) => `<g opacity=".55" style="pointer-events:none">${ts.map(t => `<polyline points="${esc(t.p)}" fill="none" stroke="${rastCor(+n)}" stroke-width="${t.w || 16}" stroke-linecap="round" stroke-linejoin="round"/>`).join('')}</g>`).join('')}</g>
     <g class="rastvivo" style="pointer-events:none" clip-path="url(#${rastClipId(m)})">${pol.length ? `<polyline points="${rastPts(pol)}" fill="rgba(240,140,0,.15)" stroke="#f08c00" stroke-width="3" stroke-dasharray="6 4"/>${pol.map((q, i) => `<circle cx="${q[0]}" cy="${q[1]}" r="${i ? 5 : 8}" fill="${i ? '#f08c00' : '#fff'}" stroke="#f08c00" stroke-width="3"/>`).join('')}` : ''}</g>
   </svg>`;
   const pint = m.paineis.filter(p => pinta[p.id]).length; const vCam = sum(cams, c => c.vol);
   const camRow = c => { const np = m.paineis.filter(p => pinta[p.id] === c.n).map(p => p.id);
     return `<div class="rcam ${RAST.cam === c.n ? 'on' : ''}"><button class="rsw" data-a="rastSel" data-n="${c.n}" style="background:${rastCor(c.n)}" aria-label="Pintar com o caminhão ${c.n}" title="Pintar com este caminhão">${c.n}</button>
-      <div class="tx"><b>Caminhão ${c.n}</b>${c.placa ? ' · ' + esc(c.placa) : ''} · NF ${esc(c.nf || '—')}${c.lacre ? ' · lacre ' + esc(c.lacre) : ''}<br><span class="small mute">${c.vol != null && c.vol !== '' ? nf(c.vol, 2) + ' m³' : 'volume —'} · slump ${c.slump != null && c.slump !== '' ? `<b style="color:${rastSlumpOk(k, c) === false ? 'var(--red)' : 'inherit'}">${nf(c.slump, 1)} cm</b>` : '—'}${c.cp ? ' · CP ' + esc(c.cp) : ''}</span><br><span class="small mute">Usina ${esc(rastHmFmt(c.saida) || '—')} · chegada ${esc(rastHmFmt(c.hora) || '—')} · descarga ${esc(rastHmFmt(c.iniD) || '—')}–${esc(rastHmFmt(c.fimD) || '—')}${rastTempo(c) != null ? ` · <b style="color:${rastTempo(c) > 150 ? 'var(--red)' : 'inherit'}">${rastTempo(c)} min</b>` : ''}</span><br><span class="small">${(() => { const nt = tracos.filter(t => t.n === c.n).length; const na = areas.filter(x => pinta[x.id] === c.n).length; const a = []; if (np.length) a.push('painéis ' + np.join(', ')); if (na) a.push(na + ' área(s) delimitada(s)'); if (nt) a.push(nt + ' traço(s)'); return a.length ? esc(a.join(' · ')) : '<span class="mute">ainda não pintado</span>'; })()}</span>${c.obs ? `<br><span class="small mute">${esc(c.obs)}</span>` : ''}</div>
+      <div class="tx"><b>Caminhão ${c.n}</b>${c.placa ? ' · ' + esc(c.placa) : ''} · NF ${esc(c.nf || '—')}${c.lacre ? ' · lacre ' + esc(c.lacre) : ''}<br><span class="small mute">${c.vol != null && c.vol !== '' ? nf(c.vol, 2) + ' m³' : 'volume —'} · slump ${c.slump != null && c.slump !== '' ? `<b style="color:${rastSlumpOk(k, c) === false ? 'var(--red)' : 'inherit'}">${nf(c.slump, 1)} cm</b>` : '—'}${c.cp ? ' · CP ' + esc(c.cp) : ''}</span><br><span class="small mute">Usina ${esc(rastHmFmt(c.saida) || '—')} · chegada ${esc(rastHmFmt(c.hora) || '—')} · descarga ${esc(rastHmFmt(c.iniD) || '—')}–${esc(rastHmFmt(c.fimD) || '—')}${rastTempo(c) != null ? ` · <b style="color:${rastTempo(c) > 150 ? 'var(--red)' : 'inherit'}">${rastTempo(c)} min</b>` : ''}</span><br><span class="small">${(() => { const nt = tracos.filter(t => t.n === c.n).length; const na = areas.filter(x => pinta[x.id] === c.n).length + rastBaldes(k).filter(b => b.n === c.n).length; const a = []; if (np.length) a.push('painéis ' + np.join(', ')); if (na) a.push(na + ' vão(s) pintado(s)'); if (nt) a.push(nt + ' traço(s)'); return a.length ? esc(a.join(' · ')) : '<span class="mute">ainda não pintado</span>'; })()}</span>${c.obs ? `<br><span class="small mute">${esc(c.obs)}</span>` : ''}</div>
       ${ed ? `<button class="sm" data-a="rastCam" data-n="${c.n}">Editar</button>` : ''}</div>`; };
   return `<div class="rastgrid"><div class="card"><div class="row" style="margin-bottom:8px"><h2 style="margin:0">${esc(casa.ident)} · ${esc(k.pav)}</h2>${k.andamento ? `<span class="chip c-yel">Em andamento desde ${k.ini ? new Date(k.ini).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : br(k.data)}</span>` : ''}<span class="sp"></span><span class="small mute">${esc(m.titulo)}</span></div>
       ${ed ? `<div class="rtool">
         <button class="sm ${RAST.modo === 'pintar' ? 'on' : ''}" data-a="rastModo" data-m="pintar" title="Clique numa área para pintar com o caminhão escolhido">🎨 Pintar</button>
         <button class="sm ${RAST.modo === 'limpar' ? 'on' : ''}" data-a="rastModo" data-m="limpar" title="Clique numa área pintada para tirar a cor">◻ Tirar cor</button>
         <button class="sm ${RAST.modo === 'livre' ? 'on' : ''}" data-a="rastModo" data-m="livre" title="Pinte à mão, como lápis de cor">✏ Pintura livre</button>
-        ${RAST.modo === 'livre' || RAST.modo === 'borr' ? [['Fino', 12], ['Médio', 24], ['Grosso', 44]].map(([l, w]) => `<button class="sm ${RAST.larg === w ? 'on' : ''}" data-a="rastLarg" data-w="${w}" title="Espessura do pincel">${l}</button>`).join('') + `<button class="sm ${RAST.modo === 'borr' ? 'on' : ''}" data-a="rastModo" data-m="borr" ${tracos.length ? '' : 'disabled'} title="Passe sobre a pintura livre para apagar">🧽 Borracha</button><button class="sm" data-a="rastDesf" ${tracos.length ? '' : 'disabled'} title="Apaga o último traço">↶ Desfazer</button>` : ''}
-        <button class="sm ${RAST.modo === 'laco' ? 'on' : ''}" data-a="rastModo" data-m="laco" title="Contorne a área arrastando o dedo ou o mouse; depois clique dentro para pintar">✏ Delimitação livre</button>
+        ${RAST.modo === 'livre' || RAST.modo === 'borr' ? [['Fino', 12], ['Médio', 24], ['Grosso', 44]].map(([l, w]) => `<button class="sm ${RAST.larg === w ? 'on' : ''}" data-a="rastLarg" data-w="${w}" title="Espessura do pincel">${l}</button>`).join('') + `<button class="sm ${RAST.modo === 'borr' ? 'on' : ''}" data-a="rastModo" data-m="borr" ${tracos.length || rastLinhas(k).length ? '' : 'disabled'} title="Passe sobre a pintura livre para apagar">🧽 Borracha</button><button class="sm" data-a="rastDesf" ${tracos.length ? '' : 'disabled'} title="Apaga o último traço">↶ Desfazer</button>` : ''}
+        <button class="sm ${RAST.modo === 'linha' ? 'on' : ''}" data-a="rastModo" data-m="linha" title="Risque à mão livre onde um caminhão terminou e outro começou; depois clique no vão para pintar">✏ Delimitar</button>
+        ${RAST.modo === 'linha' ? `<button class="sm" data-a="rastDesfLinha" ${rastLinhas(k).length ? '' : 'disabled'} title="Apaga o último traço de delimitação">↶ Desfazer traço</button>` : ''}
         <button class="sm ${RAST.modo === 'ret' ? 'on' : ''}" data-a="rastModo" data-m="ret" title="Arraste para delimitar uma área retangular">▭ Delimitar retângulo</button>
         <button class="sm ${RAST.modo === 'poli' ? 'on' : ''}" data-a="rastModo" data-m="poli" title="Clique nos cantos para delimitar uma área de qualquer formato">⬠ Delimitar por pontos</button>
         <button class="sm ${RAST.modo === 'apagar' ? 'on' : ''}" data-a="rastModo" data-m="apagar" ${areas.length ? '' : 'disabled'} title="Clique numa área delimitada para excluí-la">✕ Excluir área</button>
         ${RAST.modo === 'poli' ? `<span class="sp"></span><button class="sm pri" data-a="rastPoliOk" ${pol.length >= 3 ? '' : 'disabled'}>Concluir área</button><button class="sm" data-a="rastPoliNao" ${pol.length ? '' : 'disabled'}>Cancelar</button>` : ''}</div>
         <p class="small mute" style="margin:0 0 8px">${{
-          pintar: cams.length ? `Pintando com o <b style="color:${rastCor(RAST.cam)}">caminhão ${RAST.cam}</b>. Clique dentro de um painel ou de uma área delimitada (tracejada) para pintar. Para trocar a cor, escolha outro caminhão e clique de novo.` : 'Cadastre os caminhões ao lado para poder pintar.',
-          limpar: 'Clique numa área ou painel pintado para tirar a cor.',
+          pintar: cams.length ? `Pintando com o <b style="color:${rastCor(RAST.cam)}">caminhão ${RAST.cam}</b>. Clique dentro de um vão: ele é preenchido até as bordas da laje, as divisões dos painéis e os traços de delimitação. Para trocar a cor, escolha outro caminhão e clique de novo.` : 'Cadastre os caminhões ao lado para poder pintar.',
+          limpar: 'Clique num vão pintado para tirar a cor.',
           livre: cams.length ? `Pinte à mão sobre o mapa com o <b style="color:${rastCor(RAST.cam)}">caminhão ${RAST.cam}</b>, como lápis de cor. Um toque rápido dentro de uma área delimitada ou painel pinta ela inteira.` : 'Cadastre os caminhões ao lado para usar a pintura livre.',
-          borr: 'Passe a borracha sobre a pintura livre para apagar os traços que ela tocar.',
-          laco: 'Contorne a área concretada arrastando o dedo ou o mouse, sem soltar, até voltar perto do início. Ao soltar, o contorno fecha sozinho; depois clique dentro dele para pintar com o caminhão escolhido.',
+          borr: 'Passe a borracha sobre a pintura livre ou os traços de delimitação para apagar o que ela tocar.',
+          linha: 'Contorne com o dedo ou o mouse a área de um caminhão. Ao soltar, o traço fecha sozinho (o fim liga no início). Depois clique dentro ou fora do traço: o vão é preenchido até a linha mais próxima, como o balde de tinta.',
           ret: 'Arraste sobre o mapa para marcar o retângulo concretado. Ao soltar, clique dentro dele para pintar com o caminhão escolhido.',
           poli: pol.length ? `${pol.length} ponto(s). Continue clicando nos cantos; clique no primeiro ponto (branco) ou em “Concluir área” para fechar; depois clique dentro dela para pintar.` : 'Clique nos cantos da área concretada, um por um. Ao fechar, clique dentro da área para pintar.',
           apagar: 'Clique numa área delimitada (tracejado escuro) para excluí-la. Os painéis do projeto não são excluídos.'
@@ -6097,12 +6143,12 @@ function rastMapaHtml(casa, k, m, ed) {
     <div>${k.andamento && ed ? `<div class="card" style="border-color:var(--yel)"><div class="row"><div style="flex:1"><b>Concretagem em andamento</b><br><span class="small mute">${cams.length} caminhão(ões) · previsto ${nf(k.vPrev, 2)} m³ · o volume utilizado é informado ao encerrar</span>${(() => { const f = rastPendencias(k); return f.length ? `<br><span class="small" style="color:var(--red)">Faltam ${f.length} item(ns) para encerrar</span>` : '<br><span class="small" style="color:var(--ok)">Tudo preenchido: pode encerrar</span>'; })()}</div><button class="pri" data-a="rastFim">■ Encerrar concretagem</button></div><div style="margin-top:8px"><button class="sm dng" data-a="rastCancela">Cancelar concretagem (iniciada por engano)</button></div></div>` : ''}<div class="card"><h2>Caminhões (betonadas)</h2>
       ${cams.map(camRow).join('') || `<p class="mute small">Nenhum caminhão cadastrado nesta concretagem.</p>${ed && rastNfs(k).length ? `<p><button class="sm" data-a="rastAutoCam">Criar ${rastNfs(k).length} caminhão(ões) pelas NFs da concretagem (${esc(rastNfs(k).join(', '))})</button></p>` : ''}`}
       ${ed ? '<button class="pri" data-a="rastCam">+ Caminhão</button>' : ''}</div>
-      <div class="card"><h3>Resumo</h3><div class="kpis" style="margin:0"><div class="kpi"><span>Pintura</span><b>${pint + areas.filter(a => pinta[a.id]).length + tracos.length ? 'Feita' : 'Pendente'}</b><small>${pint} painel(is) · ${areas.filter(a => pinta[a.id]).length} de ${areas.length} área(s) delimitada(s)${tracos.length ? ' · ' + tracos.length + ' traço(s) de pintura livre' : ''}</small></div><div class="kpi"><span>Volume dos caminhões</span><b>${nf(vCam, 2)} m³</b><small>utilizado: ${k.vReal != null && k.vReal !== '' ? nf(k.vReal, 2) + ' m³' : 'informar ao encerrar'} · previsto ${nf(k.vPrev, 2)} m³</small></div></div>
+      <div class="card"><h3>Resumo</h3><div class="kpis" style="margin:0"><div class="kpi"><span>Pintura</span><b>${pint + areas.filter(a => pinta[a.id]).length + tracos.length + rastBaldes(k).length ? 'Feita' : 'Pendente'}</b><small>${rastBaldes(k).length} vão(s) pintado(s) · ${rastLinhas(k).length} traço(s) de delimitação${tracos.length ? ' · ' + tracos.length + ' traço(s) de pintura livre' : ''}</small></div><div class="kpi"><span>Volume dos caminhões</span><b>${nf(vCam, 2)} m³</b><small>utilizado: ${k.vReal != null && k.vReal !== '' ? nf(k.vReal, 2) + ' m³' : 'informar ao encerrar'} · previsto ${nf(k.vPrev, 2)} m³</small></div></div>
       <p class="small" style="margin:8px 0 0">Concretagem de ${br(k.data)} · NF ${esc(k.nf || '—')}${k.resp ? ' · ' + esc(k.resp) : ''}</p>
       <p class="small" style="margin:4px 0 0">FCK de projeto: <b>${k.fck != null && k.fck !== '' ? nf(k.fck, 1) + ' MPa' : '—'}</b> · Slump solicitado: <b>${esc(k.slumpSol || '—')}</b>${ed ? ' <button class="sm ghost" data-a="rastDados">Editar</button>' : ''}</p>
       ${(() => { const fora = cams.filter(c => rastSlumpOk(k, c) === false).map(c => 'C' + c.n); const lento = cams.filter(c => (rastTempo(c) || 0) > 150).map(c => 'C' + c.n);
         return (fora.length ? `<p class="small" style="margin:4px 0 0;color:var(--red)">Slump fora do solicitado: ${fora.join(', ')}</p>` : '') + (lento.length ? `<p class="small" style="margin:4px 0 0;color:var(--red)">Mais de 150 min da usina ao fim da descarga: ${lento.join(', ')}</p>` : ''); })()}
-      ${ed ? `<div class="row" style="margin-top:8px;gap:6px">${Object.values(pinta).some(Boolean) || tracos.length || areas.length ? '<button class="sm" data-a="rastLimpa">Limpar pintura</button>' : ''}<button class="sm dng" data-a="rastExcl" data-id="${esc(k.id)}">🗑 Excluir</button></div>` : ''}</div></div></div>`;
+      ${ed ? `<div class="row" style="margin-top:8px;gap:6px">${Object.values(pinta).some(Boolean) || tracos.length || areas.length || rastBaldes(k).length || rastLinhas(k).length ? '<button class="sm" data-a="rastLimpa">Limpar pintura</button>' : ''}<button class="sm dng" data-a="rastExcl" data-id="${esc(k.id)}">🗑 Excluir</button></div>` : ''}</div></div></div>`;
 }
 
 function rastListaHtml() {
@@ -6129,7 +6175,7 @@ ACT.rastLimpa = async () => {
   if (!need('con')) return; const k = S.conc[RAST.conc]; if (!k) return;
   const ok = await confirmBox('Limpar pintura', 'Toda a pintura e as áreas delimitadas desta concretagem serão apagadas. Os caminhões cadastrados continuam.', 'Limpar'); if (!ok) return;
   const r = {}; Object.keys(k.rast || {}).forEach(p => r[p] = null);
-  await patch('conc', k.id, { rast: r, trac: [], areas: [] }); logA('limpou rastreabilidade', 'conc', k.id, N('casa', k.casaId) + ' ' + k.pav); toast('Pintura apagada.');
+  await patch('conc', k.id, { rast: r, trac: [], areas: [], baldes: [], linhas: [] }); logA('limpou rastreabilidade', 'conc', k.id, N('casa', k.casaId) + ' ' + k.pav); toast('Pintura apagada.');
 };
 ACT.rastCam = t => {
   if (!need('con')) return; const k = S.conc[RAST.conc]; if (!k) return;
@@ -6155,7 +6201,7 @@ ACT.rastCam = t => {
     del: old ? { t: 'Excluir caminhão', f: async () => {
       const ok = await confirmBox('Excluir caminhão', `O caminhão ${n} sai da lista e tudo o que foi pintado com ele é apagado.`, 'Excluir'); if (!ok) return;
       const r = {}; Object.entries(k.rast || {}).forEach(([p, v]) => { if (v === n) r[p] = null; });
-      await patch('conc', k.id, { cam: cams.filter(c => c.n !== n), rast: r, trac: rastTracos(k).filter(x => x.n !== n) }); logA('excluiu caminhão da rastreabilidade', 'conc', k.id, `C${n} · NF ${old.nf || ''}`); toast('Caminhão excluído.');
+      await patch('conc', k.id, { cam: cams.filter(c => c.n !== n), rast: r, trac: rastTracos(k).filter(x => x.n !== n), baldes: rastBaldes(k).filter(x => x.n !== n) }); logA('excluiu caminhão da rastreabilidade', 'conc', k.id, `C${n} · NF ${old.nf || ''}`); toast('Caminhão excluído.');
     } } : null,
     onSave: async v => {
       for (const f of ['saida', 'hora', 'iniD', 'fimD']) { if (v[f] && rastHm(v[f]) == null) return 'Horário inválido em “' + ({ saida: 'Saída da usina', hora: 'Chegada na obra', iniD: 'Início da descarga', fimD: 'Término da descarga' })[f] + '”. Use hh:mm, ex.: 08:34.'; if (v[f]) v[f] = rastHmFmt(v[f]); }
@@ -6201,6 +6247,12 @@ async function rastNovaArea(pts, pintar) {
       RAST.poli = pol.concat([p]); render(); return;
     }
     try { svg.setPointerCapture(e.pointerId); } catch (er) { }
+    if (svg.dataset.modo === 'linha') {
+      const g = svg.querySelector('.rastvivo'); const pl = document.createElementNS(NS, 'polyline');
+      pl.setAttribute('fill', 'none'); pl.setAttribute('stroke', '#212529'); pl.setAttribute('stroke-width', '3.5'); pl.setAttribute('stroke-linecap', 'round'); pl.setAttribute('stroke-linejoin', 'round');
+      g.appendChild(pl); livre = { svg, pl, linha: true, pts: [p, [p[0] + 0.5, p[1]]] }; pl.setAttribute('points', livre.pts.map(q => q.join(',')).join(' '));
+      const fx = document.createElementNS(NS, 'line'); fx.setAttribute('stroke', '#868e96'); fx.setAttribute('stroke-width', '2'); fx.setAttribute('stroke-dasharray', '5 4'); g.appendChild(fx); livre.fx = fx; return;
+    }
     if (svg.dataset.modo === 'laco') {
       const g = svg.querySelector('.rastvivo'); const pl = document.createElementNS(NS, 'polygon');
       pl.setAttribute('fill', 'rgba(240,140,0,.15)'); pl.setAttribute('stroke', '#f08c00'); pl.setAttribute('stroke-width', '3'); pl.setAttribute('stroke-dasharray', '6 4'); pl.setAttribute('stroke-linejoin', 'round');
@@ -6218,11 +6270,19 @@ async function rastNovaArea(pts, pintar) {
     g.appendChild(r); ret = { svg, r, p0: p, p1: p };
   });
   document.addEventListener('pointermove', e => {
-    if (livre) { e.preventDefault(); const p = ponto(livre.svg, e); const u = livre.pts[livre.pts.length - 1]; if (Math.hypot(p[0] - u[0], p[1] - u[1]) < 3) return; livre.pts.push(p); livre.pl.setAttribute('points', livre.pts.map(q => q.join(',')).join(' ')); return; }
+    if (livre) { e.preventDefault(); const p = ponto(livre.svg, e); const u = livre.pts[livre.pts.length - 1]; if (Math.hypot(p[0] - u[0], p[1] - u[1]) < 3) return; livre.pts.push(p); livre.pl.setAttribute('points', livre.pts.map(q => q.join(',')).join(' '));
+      if (livre.fx) { const a0 = livre.pts[0]; livre.fx.setAttribute('x1', p[0]); livre.fx.setAttribute('y1', p[1]); livre.fx.setAttribute('x2', a0[0]); livre.fx.setAttribute('y2', a0[1]); } return; }
     if (!ret) return; e.preventDefault(); ret.p1 = ponto(ret.svg, e); const [a, b] = [ret.p0, ret.p1];
     ret.r.setAttribute('points', [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]].map(q => q.join(',')).join(' '));
   }, { passive: false });
   const fim = () => {
+    if (livre && livre.linha) { const v = livre; livre = null; const k = S.conc[RAST.conc]; if (!k) return;
+      const xs = v.pts.map(q => q[0]), ys = v.pts.map(q => q[1]);
+      if (Math.max(...xs) - Math.min(...xs) < 8 && Math.max(...ys) - Math.min(...ys) < 8) { render(); rastClique(k, v.pts[0]); return; }
+      const m0 = rastMapa(S.casa[k.casaId], k.pav); if (m0 && !v.pts.some(q => rastNaPlanta(m0, q))) { toast('Traço fora da planta: risque dentro da laje.', 'err'); render(); return; }
+      const fechado = v.pts.concat([v.pts[0]]); // sempre fecha: liga o fim ao início
+      patch('conc', k.id, { linhas: rastLinhas(k).concat([{ p: fechado.map(q => q.map(Math.round).join(',')).join(' ') }]) }).catch(() => { });
+      toast('Traço fechado. Agora clique dentro ou fora dele para pintar cada vão com o caminhão escolhido.'); return; }
     if (livre && livre.laco) { const v = livre; livre = null; const k = S.conc[RAST.conc]; if (!k) return;
       const xs = v.pts.map(q => q[0]), ys = v.pts.map(q => q[1]);
       if (v.pts.length < 4 || (Math.max(...xs) - Math.min(...xs) < 10 && Math.max(...ys) - Math.min(...ys) < 10)) { const id = rastRegiaoEm(k, v.pts[0]); if (id) { RAST.modo = 'pintar'; rastPintaRegiao(k, id); render(); return; } render(); return; }
@@ -6230,13 +6290,14 @@ async function rastNovaArea(pts, pintar) {
       const pts = v.pts.filter((q, i) => i % 2 === 0 || i === v.pts.length - 1); rastNovaArea(pts.length >= 3 ? pts : v.pts); return; }
     if (livre) { const v = livre; livre = null; const k = S.conc[RAST.conc]; if (!k) return; const tr = rastTracos(k);
       if (v.borr) { const raio = Math.max(RAST.larg, 24) / 2; const resto = tr.filter(t => { const w = (t.w || 16) / 2 + raio; return !rastPtsArr(t.p).some(a => v.pts.some(b => Math.hypot(a[0] - b[0], a[1] - b[1]) < w)); });
-        if (resto.length === tr.length) { render(); return; } patch('conc', k.id, { trac: resto }).catch(() => { }); return; }
+        const ls = rastLinhas(k); const lr = ls.filter(t => !rastPtsArr(t.p).some(a => v.pts.some(b => Math.hypot(a[0] - b[0], a[1] - b[1]) < raio + 3)));
+        if (resto.length === tr.length && lr.length === ls.length) { render(); return; } patch('conc', k.id, { trac: resto, linhas: lr }).catch(() => { }); return; }
       const xs = v.pts.map(q => q[0]), ys = v.pts.map(q => q[1]);
-      if (Math.max(...xs) - Math.min(...xs) < 6 && Math.max(...ys) - Math.min(...ys) < 6) { const id = rastRegiaoEm(k, v.pts[0]); if (id) { rastPintaRegiao(k, id); return; } }
+      if (Math.max(...xs) - Math.min(...xs) < 6 && Math.max(...ys) - Math.min(...ys) < 6) { render(); rastClique(k, v.pts[0]); return; }
       { const m0 = rastMapa(S.casa[k.casaId], k.pav); if (m0 && !v.pts.some(q => rastNaPlanta(m0, q))) { toast('Pintura fora da planta: pinte dentro da laje.', 'err'); render(); return; } }
       patch('conc', k.id, { trac: tr.concat([{ n: RAST.cam, w: RAST.larg, p: v.pts.map(q => q.map(Math.round).join(',')).join(' ') }]) }).catch(() => { }); return; }
     if (!ret) return; const { p0: a, p1: b } = ret; ret = null;
-    if (Math.abs(b[0] - a[0]) < 8 && Math.abs(b[1] - a[1]) < 8) { const k = S.conc[RAST.conc]; const id = k && rastRegiaoEm(k, a); if (id) { rastPintaRegiao(k, id); return; } render(); return; }
+    if (Math.abs(b[0] - a[0]) < 8 && Math.abs(b[1] - a[1]) < 8) { const k = S.conc[RAST.conc]; render(); if (k) rastClique(k, a); return; }
     if (Math.abs(b[0] - a[0]) < 8 || Math.abs(b[1] - a[1]) < 8) { render(); return; }
     { const k0 = S.conc[RAST.conc]; const m0 = k0 && rastMapa(S.casa[k0.casaId], k0.pav); const cs = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]], [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]];
       if (m0 && !cs.some(q => rastNaPlanta(m0, q))) { toast('Retângulo fora da planta.', 'err'); render(); return; } }
@@ -6260,7 +6321,7 @@ function rastSvgExport(k, m) {
     return `<polygon points="${rastPts(pts)}" fill="${c}" fill-opacity="${area ? 0.9 : 0.55}" stroke="${c}" stroke-width="2"/><text x="${cx}" y="${cy + (area ? 10 : 46)}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="30" fill="#111" stroke="#fff" stroke-width="6" paint-order="stroke">C${n}</text>`; };
   const tr = groupBy(rastTracos(k), t => t.n);
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${m.w}" height="${m.h}" viewBox="0 0 ${m.w} ${m.h}"><defs><clipPath id="cx"><path d="${rastClipD(m)}" clip-rule="evenodd"/></clipPath></defs><rect width="100%" height="100%" fill="#fff"/><image xlink:href="${m.img}" href="${m.img}" x="0" y="0" width="${m.w}" height="${m.h}"/>
-    ${m.paineis.map(p => reg(p.id, p.pts, false)).join('')}<g clip-path="url(#cx)">${areas.map(a => reg(a.id, rastPtsArr(a.p), true)).join('')}
+    ${m.paineis.map(p => reg(p.id, p.pts, false)).join('')}<g clip-path="url(#cx)">${(() => { const u = rastFillUrl(k, m); return u ? `<image xlink:href="${u}" href="${u}" x="0" y="0" width="${m.w}" height="${m.h}" opacity=".62"/>` : ''; })()}${rastBaldes(k).map(b => `<text x="${b.x}" y="${b.y + 10}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="26" fill="#111" stroke="#fff" stroke-width="6" paint-order="stroke">C${b.n}</text>`).join('')}${rastLinhas(k).map(l => `<polyline points="${l.p}" fill="none" stroke="#212529" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>`).join('')}${areas.map(a => reg(a.id, rastPtsArr(a.p), true)).join('')}
     ${Object.entries(tr).map(([n, ts]) => `<g opacity=".55">${ts.map(t => `<polyline points="${t.p}" fill="none" stroke="${rastCor(+n)}" stroke-width="${t.w || 16}" stroke-linecap="round" stroke-linejoin="round"/>`).join('')}</g>`).join('')}</g></svg>`;
 }
 ACT.rastPdf = async t => {
@@ -6303,7 +6364,7 @@ ACT.rastPdf = async t => {
     if (fora.length) linha('Slump fora do solicitado', fora.join(', '), true);
     if (lento.length) linha('Acima de 150 min (usina → fim da descarga)', lento.join(', '), true);
     // tabela dos caminhões
-    const rows = cams.map(c => { const np = m.paineis.filter(p => pinta[p.id] === c.n).map(p => p.id); const na = areas.filter(a => pinta[a.id] === c.n).length; const tp = rastTempo(c);
+    const rows = cams.map(c => { const np = m.paineis.filter(p => pinta[p.id] === c.n).map(p => p.id); const na = areas.filter(a => pinta[a.id] === c.n).length + rastBaldes(k).filter(b => b.n === c.n).length; const tp = rastTempo(c);
       return ['', String(c.n), c.placa || '', c.nf || '', c.vol != null && c.vol !== '' ? nf(c.vol, 2) : '', c.lacre || '', rastHmFmt(c.saida), rastHmFmt(c.hora), rastHmFmt(c.iniD), rastHmFmt(c.fimD), c.slump != null && c.slump !== '' ? nf(c.slump, 1) : '', tp != null ? tp + ' min' : '', [np.length ? 'painéis ' + np.join(', ') : '', na ? na + ' área(s) pintada(s)' : ''].filter(Boolean).join(' · ') + (c.cp ? (np.length || na ? ' · ' : '') + 'CP ' + c.cp : '')]; });
     const tabY = Math.max(ly + 16, dy + 4);
     if (doc.autoTable) doc.autoTable({ startY: tabY, head: [['Cor', 'Item', 'Nº caminhão', 'Romaneio / NF', 'Volume (m³)', 'Nº lacre', 'Saída usina', 'Chegada obra', 'Início descarga', 'Término descarga', 'Slump (cm)', 'Tempo total', 'Onde foi aplicado']],
@@ -6338,7 +6399,7 @@ ACT.rastFim = async () => {
   const falta = rastPendencias(k);
   if (falta.length) return modal('Ainda não dá para encerrar', `<p>Complete os itens abaixo para encerrar a concretagem:</p><ul>${falta.map(f => `<li>${esc(f)}</li>`).join('')}</ul>`, { foot: '<button class="pri" data-a="mclose">Entendi</button>' });
   const pinta = k.rast || {}; const somaCam = sum(cams, c => c.vol);
-  const naoPint = cams.filter(c => !Object.values(pinta).includes(c.n) && !rastTracos(k).some(t => t.n === c.n)).map(c => 'C' + c.n);
+  const naoPint = cams.filter(c => !Object.values(pinta).includes(c.n) && !rastTracos(k).some(t => t.n === c.n) && !rastBaldes(k).some(b => b.n === c.n)).map(c => 'C' + c.n);
   const fora = cams.filter(c => rastSlumpOk(k, c) === false).map(c => 'C' + c.n);
   const nfs = [...new Set(cams.map(c => c.nf).filter(Boolean))].join(' / ');
   const avisos = [naoPint.length ? `${naoPint.join(', ')} ainda sem área pintada no mapa.` : '', fora.length ? `Slump fora do solicitado: ${fora.join(', ')}.` : ''].filter(Boolean);
@@ -6407,7 +6468,7 @@ ACT.rastExcl = t => {
     closeModal();
     if (tipo === 'rast') {
       const r = {}; Object.keys(k.rast || {}).forEach(p => r[p] = null);
-      await patch('conc', k.id, { cam: [], rast: r, areas: [], trac: [], rastExcl: { t: Date.now(), u: ST.me || 'local', motivo, cams: cams.map(c => `C${c.n} NF ${c.nf || ''}`).join(', ') } });
+      await patch('conc', k.id, { cam: [], rast: r, areas: [], trac: [], baldes: [], linhas: [], rastExcl: { t: Date.now(), u: ST.me || 'local', motivo, cams: cams.map(c => `C${c.n} NF ${c.nf || ''}`).join(', ') } });
       logA('excluiu rastreabilidade', 'conc', k.id, `${N('casa', k.casaId)} ${k.pav} ${br(k.data)} · ${cams.length} caminhão(ões) — ${motivo}`);
       toast('Rastreabilidade excluída.');
     } else {
@@ -6450,9 +6511,19 @@ function rastPendencias(k) {
   if (!cams.length) out.push('Cadastrar ao menos um caminhão');
   const pinta = Object.values(k.rast || {}); const tr = rastTracos(k);
   cams.forEach(c => { const f = RAST_OBRIG.filter(([kk]) => vazio(c[kk])).map(([, l]) => l); if (f.length) out.push(`Caminhão ${c.n}: falta ${f.join(', ')}`);
-    if (!pinta.includes(c.n) && !tr.some(t => t.n === c.n)) out.push(`Caminhão ${c.n}: pintar no mapa a área que ele concretou`); });
+    if (!pinta.includes(c.n) && !tr.some(t => t.n === c.n) && !rastBaldes(k).some(b => b.n === c.n)) out.push(`Caminhão ${c.n}: pintar no mapa a área que ele concretou`); });
   return out;
 }
+
+(function () {
+  document.addEventListener('click', e => {
+    const svg = e.target.closest && e.target.closest('svg.rastsvg.balde'); if (!svg || e.target.closest('[data-a]') || !can('con', 'e')) return;
+    const k = S.conc[svg.dataset.conc]; if (!k) return;
+    const p = svg.createSVGPoint(); p.x = e.clientX; p.y = e.clientY; const q = p.matrixTransform(svg.getScreenCTM().inverse());
+    rastClique(k, [Math.round(q.x), Math.round(q.y)]);
+  });
+})();
+ACT.rastDesfLinha = () => { if (!need('con')) return; const k = S.conc[RAST.conc]; if (!k) return; const l = rastLinhas(k); if (!l.length) return; patch('conc', k.id, { linhas: l.slice(0, -1) }).catch(() => { }); };
 
 </script>
 <script>boot();
