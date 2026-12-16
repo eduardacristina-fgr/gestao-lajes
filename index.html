@@ -6050,10 +6050,10 @@ function rastHtml() {
 function rastMapaHtml(casa, k, m, ed) {
   const pinta = k.rast || {}; const cams = rastCams(k); RAST_CK = cams;
   if (cams.length && !cams.find(c => c.n === RAST.cam)) RAST.cam = cams[0].n;
-  const desenha = ed && (RAST.modo === 'ret' || RAST.modo === 'poli' || RAST.modo === 'borr' || (RAST.modo === 'livre' && cams.length)); const clic = ed && (RAST.modo === 'pintar' || RAST.modo === 'limpar') && cams.length; const apaga = ed && RAST.modo === 'apagar';
+  const desenha = ed && (RAST.modo === 'ret' || RAST.modo === 'poli' || RAST.modo === 'laco' || RAST.modo === 'borr' || (RAST.modo === 'livre' && cams.length)); const clic = ed && (RAST.modo === 'pintar' || RAST.modo === 'limpar') && cams.length; const apaga = ed && RAST.modo === 'apagar';
   const tracos = rastTracos(k); const porCam = groupBy(tracos, t => t.n); const areas = rastAreas(k);
   const regiao = (id, pts, cls) => { const n = pinta[id]; const c = n ? rastCor(n) : (cls === 'ra' ? '#343a40' : '#1c6fc1'); const [cx, cy] = rastCentro(pts); const act = cls === 'ra' && apaga ? ` data-a="rastDelArea" data-p="${esc(id)}" tabindex="0"` : clic ? ` data-a="rastPint" data-p="${esc(id)}" tabindex="0"` : '';
-    return `<g class="${cls}${act ? ' ed' : ''}${cls === 'ra' && apaga ? ' del' : ''}"${act}><polygon points="${rastPts(pts)}" fill="${n ? c : '#ffffff'}" fill-opacity="${n ? 0.55 : 0.01}" stroke="${c}" stroke-width="${n ? 2 : 2.5}"${n ? '' : ' stroke-dasharray="8 5"'}/>${n ? `<text x="${cx}" y="${cy + (cls === 'rp' ? 46 : 10)}" text-anchor="middle" class="rpt">C${n}</text>` : ''}<title>${cls === 'rp' ? 'Painel ' + esc(id) : 'Área delimitada'}${n ? ' · caminhão ' + n : ''}</title></g>`; };
+    return `<g class="${cls}${act ? ' ed' : ''}${cls === 'ra' && apaga ? ' del' : ''}"${act}><polygon points="${rastPts(pts)}" fill="${n ? c : '#ffffff'}" fill-opacity="${n ? (cls === 'ra' ? 0.9 : 0.55) : 0.01}" stroke="${c}" stroke-width="${n ? 2 : 2.5}"${n ? '' : ' stroke-dasharray="8 5"'}/>${n ? `<text x="${cx}" y="${cy + (cls === 'rp' ? 46 : 10)}" text-anchor="middle" class="rpt">C${n}</text>` : ''}<title>${cls === 'rp' ? 'Painel ' + esc(id) : 'Área delimitada'}${n ? ' · caminhão ' + n : ''}</title></g>`; };
   const pol = RAST.poli || [];
   const svg = `<svg viewBox="0 0 ${m.w} ${m.h}" class="rastsvg${desenha ? ' desenha' : ''}" data-conc="${esc(k.id)}" data-modo="${desenha ? RAST.modo : ''}" role="img" aria-label="Mapa de rastreabilidade ${esc(m.titulo)}">
     <defs><clipPath id="${rastClipId(m)}"><path d="${rastClipD(m)}" clip-rule="evenodd"/></clipPath></defs>
@@ -6075,6 +6075,7 @@ function rastMapaHtml(casa, k, m, ed) {
         <button class="sm ${RAST.modo === 'limpar' ? 'on' : ''}" data-a="rastModo" data-m="limpar" title="Clique numa área pintada para tirar a cor">◻ Tirar cor</button>
         <button class="sm ${RAST.modo === 'livre' ? 'on' : ''}" data-a="rastModo" data-m="livre" title="Pinte à mão, como lápis de cor">✏ Pintura livre</button>
         ${RAST.modo === 'livre' || RAST.modo === 'borr' ? [['Fino', 12], ['Médio', 24], ['Grosso', 44]].map(([l, w]) => `<button class="sm ${RAST.larg === w ? 'on' : ''}" data-a="rastLarg" data-w="${w}" title="Espessura do pincel">${l}</button>`).join('') + `<button class="sm ${RAST.modo === 'borr' ? 'on' : ''}" data-a="rastModo" data-m="borr" ${tracos.length ? '' : 'disabled'} title="Passe sobre a pintura livre para apagar">🧽 Borracha</button><button class="sm" data-a="rastDesf" ${tracos.length ? '' : 'disabled'} title="Apaga o último traço">↶ Desfazer</button>` : ''}
+        <button class="sm ${RAST.modo === 'laco' ? 'on' : ''}" data-a="rastModo" data-m="laco" title="Contorne a área arrastando o dedo ou o mouse; depois clique dentro para pintar">✏ Delimitação livre</button>
         <button class="sm ${RAST.modo === 'ret' ? 'on' : ''}" data-a="rastModo" data-m="ret" title="Arraste para delimitar uma área retangular">▭ Delimitar retângulo</button>
         <button class="sm ${RAST.modo === 'poli' ? 'on' : ''}" data-a="rastModo" data-m="poli" title="Clique nos cantos para delimitar uma área de qualquer formato">⬠ Delimitar por pontos</button>
         <button class="sm ${RAST.modo === 'apagar' ? 'on' : ''}" data-a="rastModo" data-m="apagar" ${areas.length ? '' : 'disabled'} title="Clique numa área delimitada para excluí-la">✕ Excluir área</button>
@@ -6084,6 +6085,7 @@ function rastMapaHtml(casa, k, m, ed) {
           limpar: 'Clique numa área ou painel pintado para tirar a cor.',
           livre: cams.length ? `Pinte à mão sobre o mapa com o <b style="color:${rastCor(RAST.cam)}">caminhão ${RAST.cam}</b>, como lápis de cor. Um toque rápido dentro de uma área delimitada ou painel pinta ela inteira.` : 'Cadastre os caminhões ao lado para usar a pintura livre.',
           borr: 'Passe a borracha sobre a pintura livre para apagar os traços que ela tocar.',
+          laco: 'Contorne a área concretada arrastando o dedo ou o mouse, sem soltar, até voltar perto do início. Ao soltar, o contorno fecha sozinho; depois clique dentro dele para pintar com o caminhão escolhido.',
           ret: 'Arraste sobre o mapa para marcar o retângulo concretado. Ao soltar, clique dentro dele para pintar com o caminhão escolhido.',
           poli: pol.length ? `${pol.length} ponto(s). Continue clicando nos cantos; clique no primeiro ponto (branco) ou em “Concluir área” para fechar; depois clique dentro dela para pintar.` : 'Clique nos cantos da área concretada, um por um. Ao fechar, clique dentro da área para pintar.',
           apagar: 'Clique numa área delimitada (tracejado escuro) para excluí-la. Os painéis do projeto não são excluídos.'
@@ -6199,6 +6201,11 @@ async function rastNovaArea(pts, pintar) {
       RAST.poli = pol.concat([p]); render(); return;
     }
     try { svg.setPointerCapture(e.pointerId); } catch (er) { }
+    if (svg.dataset.modo === 'laco') {
+      const g = svg.querySelector('.rastvivo'); const pl = document.createElementNS(NS, 'polygon');
+      pl.setAttribute('fill', 'rgba(240,140,0,.15)'); pl.setAttribute('stroke', '#f08c00'); pl.setAttribute('stroke-width', '3'); pl.setAttribute('stroke-dasharray', '6 4'); pl.setAttribute('stroke-linejoin', 'round');
+      g.appendChild(pl); livre = { svg, pl, laco: true, pts: [p] }; return;
+    }
     if (svg.dataset.modo === 'livre' || svg.dataset.modo === 'borr') {
       const borr = svg.dataset.modo === 'borr'; const g = svg.querySelector('.rastvivo'); const pl = document.createElementNS(NS, 'polyline');
       pl.setAttribute('fill', 'none'); pl.setAttribute('stroke', borr ? 'rgba(255,255,255,.85)' : rastCor(RAST.cam)); pl.setAttribute('stroke-opacity', borr ? '1' : '.55');
@@ -6216,6 +6223,11 @@ async function rastNovaArea(pts, pintar) {
     ret.r.setAttribute('points', [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]].map(q => q.join(',')).join(' '));
   }, { passive: false });
   const fim = () => {
+    if (livre && livre.laco) { const v = livre; livre = null; const k = S.conc[RAST.conc]; if (!k) return;
+      const xs = v.pts.map(q => q[0]), ys = v.pts.map(q => q[1]);
+      if (v.pts.length < 4 || (Math.max(...xs) - Math.min(...xs) < 10 && Math.max(...ys) - Math.min(...ys) < 10)) { const id = rastRegiaoEm(k, v.pts[0]); if (id) { RAST.modo = 'pintar'; rastPintaRegiao(k, id); render(); return; } render(); return; }
+      const m0 = rastMapa(S.casa[k.casaId], k.pav); if (m0 && !v.pts.some(q => rastNaPlanta(m0, q))) { toast('Contorno fora da planta: contorne dentro da laje.', 'err'); render(); return; }
+      const pts = v.pts.filter((q, i) => i % 2 === 0 || i === v.pts.length - 1); rastNovaArea(pts.length >= 3 ? pts : v.pts); return; }
     if (livre) { const v = livre; livre = null; const k = S.conc[RAST.conc]; if (!k) return; const tr = rastTracos(k);
       if (v.borr) { const raio = Math.max(RAST.larg, 24) / 2; const resto = tr.filter(t => { const w = (t.w || 16) / 2 + raio; return !rastPtsArr(t.p).some(a => v.pts.some(b => Math.hypot(a[0] - b[0], a[1] - b[1]) < w)); });
         if (resto.length === tr.length) { render(); return; } patch('conc', k.id, { trac: resto }).catch(() => { }); return; }
@@ -6245,7 +6257,7 @@ function rastSvgExport(k, m) {
   RAST_CK = rastCams(k); const pinta = k.rast || {}; const areas = rastAreas(k);
   const reg = (id, pts, area) => { const n = pinta[id]; if (!n && area) return `<polygon points="${rastPts(pts)}" fill="none" stroke="#868e96" stroke-width="1.5" stroke-dasharray="6 4"/>`; if (!n) return '';
     const [cx, cy] = rastCentro(pts); const c = rastCor(n);
-    return `<polygon points="${rastPts(pts)}" fill="${c}" fill-opacity="0.55" stroke="${c}" stroke-width="2"/><text x="${cx}" y="${cy + (area ? 10 : 46)}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="30" fill="#111" stroke="#fff" stroke-width="6" paint-order="stroke">C${n}</text>`; };
+    return `<polygon points="${rastPts(pts)}" fill="${c}" fill-opacity="${area ? 0.9 : 0.55}" stroke="${c}" stroke-width="2"/><text x="${cx}" y="${cy + (area ? 10 : 46)}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="30" fill="#111" stroke="#fff" stroke-width="6" paint-order="stroke">C${n}</text>`; };
   const tr = groupBy(rastTracos(k), t => t.n);
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${m.w}" height="${m.h}" viewBox="0 0 ${m.w} ${m.h}"><defs><clipPath id="cx"><path d="${rastClipD(m)}" clip-rule="evenodd"/></clipPath></defs><rect width="100%" height="100%" fill="#fff"/><image xlink:href="${m.img}" href="${m.img}" x="0" y="0" width="${m.w}" height="${m.h}"/>
     ${m.paineis.map(p => reg(p.id, p.pts, false)).join('')}<g clip-path="url(#cx)">${areas.map(a => reg(a.id, rastPtsArr(a.p), true)).join('')}
