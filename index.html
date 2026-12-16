@@ -4521,7 +4521,7 @@ function diarioRapido() {
   const nEqP = (() => { try { return efetivoDados(TODAY()).k; } catch (e) { return null; } })();
   return `<div class="card"><div class="row" style="gap:8px;flex-wrap:wrap"><h2 style="margin:0">Acompanhamento das lajes</h2>${nEqP ? `<button class="sm ${nEqP.eqP ? '' : 'ghost'}" data-a="efetivo" title="Abrir o Efetivo de hoje para lançar a presença">👷 Efetivo de hoje: ${nEqP.eqP}/${nEqP.eqT} equipes · ${nEqP.fP} presentes</button>` : ''}<span class="sp"></span><label class="small">Minha equipe <select data-c="dqEq"><option value="">Todas</option>${L('equipe').map(x => `<option value="${esc(x.id)}" ${x.id === eq ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></label></div>
     <p class="mute small" style="margin:6px 0 0">Situação das lajes de cada equipe. A <b>presença e a produção do dia</b> ficam só no <b>Efetivo de hoje</b> (funcionários da equipe e casas puxadas do acompanhamento diário). Aqui ficam as ações da etapa: <b>Concluir</b> fecha a etapa com a data de hoje e inicia a próxima; <b>Iniciar</b> começa a etapa programada; <b>Repetir</b> registra que a mesma atividade continuou.</p></div>
-  <h3 style="margin:14px 0 8px">Em andamento (${and.length})</h3>${porPav(and, 'and', 'Nenhuma laje em andamento para esta equipe.')}
+  <h3 style="margin:14px 0 8px">Em andamento (${and.length}) ${and.length ? (() => { const f = and.filter(r => dqUlt(r.c, r.p, r.l) === TODAY()).length; return `<span class="chip ${f === and.length ? 'c-ok' : 'c-red'}" style="font-size:12px;font-weight:600" title="Casas em andamento com algum registro hoje">${f === and.length ? '✓' : '⚠'} Atualizadas hoje: ${f} de ${and.length}</span>`; })() : ''}</h3>${porPav(and, 'and', 'Nenhuma laje em andamento para esta equipe.')}
   <h3 style="margin:14px 0 8px">Programadas (${prog.length}) <span class="mute small" style="font-weight:400">início previsto até ${br(lim)} ou no PPC importado desta semana</span></h3>${porPav(prog, 'prog', 'Nenhuma laje programada para os próximos 7 dias.', 30)}
   <div style="height:14px"></div>`;
 }
@@ -4536,9 +4536,10 @@ function dqUlt(c, p, l) {
   return ds.filter(d => d && /^\d{4}-\d{2}-\d{2}/.test(d) && d <= hoje).map(d => d.slice(0, 10)).sort().pop() || null;
 }
 function dqUltHtml(c, p, l) {
-  const d = dqUlt(c, p, l); if (!d) return '<span class="mute small">Última atualização: sem registro</span>';
+  const d = dqUlt(c, p, l); if (!d) return '<span class="small" style="color:var(--red)">⚠ Última atualização: sem registro · <b>sem acompanhamento hoje</b></span>';
   const n = Math.round((pd(TODAY()) - pd(d)) / 864e5); const quando = n <= 0 ? 'hoje' : n === 1 ? 'ontem' : 'há ' + n + ' dias';
-  return `<span class="small" style="color:${n > 3 ? 'var(--red)' : 'var(--mute,#6b7280)'}" title="Data do último registro desta laje (etapa iniciada ou concluída, repetição, diário, imprevisto ou concretagem)">Última atualização: <b>${br(d)}</b> (${quando})</span>`;
+  const ok = n <= 0;
+  return `<span class="small" style="color:${ok ? 'var(--ok)' : 'var(--red)'}" title="Data do último registro desta laje (etapa iniciada ou concluída, repetição, diário, imprevisto ou concretagem)">${ok ? '✓' : '⚠'} Última atualização: <b>${br(d)}</b> (${quando})${ok ? '' : ' · <b>sem acompanhamento hoje</b>'}</span>`;
 }
 ACT.dqEqMud = t => {
   if (!need('dia')) return; const c = S.casa[t.dataset.c], p = t.dataset.p, e = S.etapa[t.dataset.e]; if (!c || !e) return;
