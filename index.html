@@ -3533,9 +3533,11 @@ VIEWS.cfg = {
       <div class="card"><h2>Recuperação</h2><p>Restaura um backup: os registros do arquivo substituem os de mesmo código. Registros criados depois do backup continuam existindo.</p>${ed ? '<button data-a="bkLoad">Restaurar de um arquivo</button>' : '<p class="mute">Somente administradores.</p>'}</div>
       <div class="card"><h2>Armazenamento</h2><p class="small">${ST.mode === 'nuvem' ? 'Os dados ficam no banco da página, compartilhados em tempo real com quem tem acesso a ela.' : 'Modo local: os dados estão só neste navegador. Abra a página publicada no claude.ai para usar o banco compartilhado.'}</p></div>`;
     if (t.cur === 'aud') {
+      if (!CHG.audU) { CHG.audU = x => { TAB.audU = x.value; PAGE.aud = 0; render(); }; CHG.audC = x => { TAB.audC = x.value; PAGE.aud = 0; render(); }; }
       const es = Object.values(S.audit).flatMap(d => Object.values(d.e || {})).sort((a, b) => b.t - a.t); loadNames(es.slice(0, 300).map(e => e.u));
-      const q = (SRCH.aud || '').toLowerCase(); const list = es.filter(e => !q || (e.a + ' ' + e.d + ' ' + uname(e.u)).toLowerCase().includes(q)); const pg = pager('aud', list.length, 100);
-      return t.html + `<div class="card"><div class="row" style="margin-bottom:8px"><h2 style="margin:0">Registro de alterações</h2><span class="mute small">${es.length} evento(s)</span><span class="sp"></span><input type="search" placeholder="Pesquisar" data-c="srch" data-col="aud" value="${esc(SRCH.aud || '')}"></div><div class="tbl"><table class="stack"><thead><tr><th>Data e hora</th><th>Usuário</th><th>Ação</th><th>Detalhe</th></tr></thead><tbody>${list.slice(pg.from, pg.to).map(e => `<tr><td>${new Date(e.t).toLocaleString('pt-BR')}</td><td>${esc(uname(e.u))}</td><td>${esc(e.a)}</td><td class="small">${esc(e.d)}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">Nenhum evento.</td></tr>'}</tbody></table></div>${pg.html}</div>`;
+      const q = (SRCH.aud || '').toLowerCase(); const fU = TAB.audU || '', fC = TAB.audC || ''; const list = es.filter(e => (!fU || e.u === fU) && (!fC || e.c === fC) && (!q || (e.a + ' ' + e.d + ' ' + uname(e.u)).toLowerCase().includes(q))); const pg = pager('aud', list.length, 100);
+      const usrs = [...new Set(es.map(e => e.u))].map(u => [u, uname(u)]).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR')); const cols = [...new Set(es.map(e => e.c).filter(Boolean))].sort();
+      return t.html + `<div class="card"><div class="row" style="margin-bottom:8px"><h2 style="margin:0">Registro de alterações</h2><span class="mute small">${es.length} evento(s)</span><span class="sp"></span><label class="small">Usuário <select data-c="audU"><option value="">Todos</option>${usrs.map(([u, n]) => `<option value="${esc(u)}" ${u === fU ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label><label class="small">Módulo <select data-c="audC"><option value="">Todos</option>${cols.map(c => `<option value="${esc(c)}" ${c === fC ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label><input type="search" placeholder="Pesquisar" data-c="srch" data-col="aud" value="${esc(SRCH.aud || '')}"></div><p class="mute small" style="margin:0 0 8px">Toda criação, edição e exclusão feita por qualquer usuário aparece aqui com o nome de quem fez. No botão Histórico de cada registro aparecem só as alterações daquele item.</p><div class="tbl"><table class="stack"><thead><tr><th>Data e hora</th><th>Usuário</th><th>Ação</th><th>Detalhe</th></tr></thead><tbody>${list.slice(pg.from, pg.to).map(e => `<tr><td>${new Date(e.t).toLocaleString('pt-BR')}</td><td>${esc(uname(e.u))}</td><td>${esc(e.a)}</td><td class="small">${esc(e.d)}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">Nenhum evento.</td></tr>'}</tbody></table></div>${pg.html}</div>`;
     }
     const f = (k, l, v, h = '') => `<div class="f"><label for="cf_${k}">${l}</label><input id="cf_${k}" type="number" step="any" value="${esc(v)}" ${ed ? '' : 'readonly'}>${h ? `<span class="hint">${h}</span>` : ''}</div>`;
     return t.html + `<div class="card"><h2>Calendário e prazos</h2><div class="form"><div class="f"><label for="cf_cal">Dias de trabalho</label><select id="cf_cal" ${ed ? '' : 'disabled'}>${[['segsab', 'Segunda a sábado'], ['segsex', 'Segunda a sexta'], ['corridos', 'Dias corridos']].map(([k, l]) => `<option value="${k}" ${c.cal === k ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">Usado no planejamento e na contagem de dias úteis</span></div>
@@ -6609,6 +6611,46 @@ function rastPendencias(k) {
   });
 })();
 ACT.rastDesfLinha = () => { if (!need('con')) return; const k = S.conc[RAST.conc]; if (!k) return; const l = rastLinhas(k); if (!l.length) return; patch('conc', k.id, { linhas: l.slice(0, -1) }).catch(() => { }); };
+
+/* ============================================================
+   REGISTRO AUTOMÁTICO DE ALTERAÇÕES (quem alterou o quê)
+   Toda gravação (criar, editar, excluir) vira um evento no Registro de alterações,
+   com o nome de quem fez. Ações que já se registram sozinhas não são repetidas;
+   várias edições seguidas no mesmo registro pela mesma pessoa viram um evento só.
+   ============================================================ */
+(function () {
+  if (typeof put !== 'function' || typeof patch !== 'function') return;
+  const NOMES_ANT = { u_mM0QyPKep7I2nksiIKEQnw: 'Juliana' }; // usuária do sistema antigo (dados migrados do Claude)
+  if (typeof uname === 'function') { const u0 = uname; window.uname = u => NOMES_ANT[u] || u0(u); }
+  const MOD = { emp: 'Empreendimento', quadra: 'Quadra', casa: 'Casa', empresa: 'Empresa', equipe: 'Equipe', func: 'Funcionário', etapa: 'Etapa', prog: 'Avanço da casa', diario: 'Diário de produção', imprev: 'Imprevisto', conc: 'Concretagem', pconc: 'Programação de concreto', orc: 'Orçamento', mat: 'Material', kit: 'Kit', mov: 'Movimentação de material', sem: 'Programação semanal', restr: 'Restrição', usr: 'Usuário', cfg: 'Parâmetros', fvs: 'FVS', ppc: 'PPC', map: 'Mapeamento', med: 'Medição', prev: 'Prevision', pcrit: 'Caminho crítico', ctec: 'Controle tecnológico', ctr: 'Contrato', bm: 'Boletim de medição', inv: 'Inventário' };
+  const CAMPO = { st: 'status', rIni: 'início', rFim: 'término', equipeId: 'equipe', empresaId: 'empresa', obs: 'observação', data: 'data', vReal: 'volume', vPrev: 'volume previsto', nf: 'NF', cam: 'caminhões', rast: 'pintura', trac: 'pintura livre', baldes: 'pintura', linhas: 'traços', areas: 'áreas', del: 'exclusão', status: 'status', rep: 'repetição', fck: 'fck', slumpSol: 'slump', andamento: 'andamento', fim: 'encerramento', ini: 'início' };
+  const IGN = new Set(['_t', '_u', '_h', 'id']);
+  let lote = 0; const expl = []; const abertos = {};
+  const nomeReg = (col, id) => { try { const r = S[col] && S[col][id]; if (col === 'prog' || col === 'casa') return 'casa ' + N('casa', col === 'prog' ? ((r && r.casaId) || id) : id); if (col === 'conc' && r) return 'casa ' + N('casa', r.casaId) + ' · ' + r.pav + ' · ' + br(r.data); if (col === 'diario') return br(id); return typeof lbl === 'function' && r ? lbl(col, r) : id; } catch (e) { return id; } };
+  const campos = (col, o) => { const out = []; Object.keys(o || {}).forEach(k => { if (IGN.has(k)) return;
+    if (col === 'prog' && k === 'e' && o.e && typeof o.e === 'object') { Object.keys(o.e).forEach(eid => { const et = S.etapa && S.etapa[eid]; const sub = Object.keys(o.e[eid] || {}).filter(x => !IGN.has(x)).map(x => CAMPO[x] || x); out.push((et ? (et.pav ? et.pav + ' ' : '') + (et.ordem != null ? et.ordem + '. ' : '') + (et.nome || '') : eid) + (sub.length ? ' (' + sub.join(', ') + ')' : '')); }); return; }
+    if (col === 'diario' && k === 'e') { out.push('lançamentos'); return; }
+    out.push(CAMPO[k] || k); }); return out; };
+  const marcaExpl = (c, i) => { const t = Date.now(); expl.push({ c, i: i || '', t }); while (expl.length && t - expl[0].t > 60e3) expl.shift(); };
+  if (typeof logA === 'function') { const l0 = logA; window.logA = function (a, col, id, d) { marcaExpl(col, id); return l0.apply(this, arguments); }; }
+  const registra = (col, id, acao, o) => {
+    if (col === 'audit' || lote || !id) return; const u = ST.me || 'local'; const t0 = Date.now(); const cs = campos(col, o);
+    setTimeout(() => {
+      if (expl.some(x => x.c === col && (!x.i || x.i === id) && Math.abs(x.t - t0) < 6000)) return; // a própria ação já registrou
+      const ch = col + '|' + id + '|' + u; let ab = abertos[ch];
+      if (ab && Date.now() - ab.t < 120e3 && ab.dia === TODAY()) { cs.forEach(c => ab.f.add(c)); if (acao === 'excluiu') ab.a = 'excluiu'; ab.t = Date.now(); }
+      else { ab = abertos[ch] = { k: uid(), a: acao, f: new Set(cs), t: Date.now(), dia: TODAY() }; }
+      const fs = [...ab.f].filter(Boolean); const d = `${MOD[col] || col} — ${nomeReg(col, id)}${fs.length && ab.a !== 'criou' ? ' · ' + fs.slice(0, 12).join(', ') : ''}`;
+      const a = ab.a === 'excluiu' ? 'excluiu' : ab.a === 'criou' ? 'criou' : 'editou'; const txt = a + ' ' + (MOD[col] || col).toLowerCase();
+      patch0('audit', ab.dia, { e: { [ab.k]: { t: ab.t, u, a: txt, c: col, i: id, d: d.slice(0, 300), auto: true } } }).catch(() => { });
+    }, 2000);
+  };
+  const put0 = put, patch0 = patch, del0 = typeof hardDel === 'function' ? hardDel : null; let dentro = 0;
+  window.put = async function (col, obj, opt) { const novo = !(obj && obj.id && S[col] && S[col][obj.id]); const vivo = obj && obj.del; dentro++; try { const r = await put0.apply(this, arguments); if (dentro === 1) registra(col, r && r.id, vivo ? 'excluiu' : novo ? 'criou' : 'editou', obj); return r; } finally { dentro--; } };
+  window.patch = async function (col, id, part) { dentro++; try { const r = await patch0.apply(this, arguments); if (dentro === 1) registra(col, id, part && part.del === true ? 'excluiu' : 'editou', part); return r; } finally { dentro--; } };
+  if (del0) window.hardDel = async function (col, id) { const r = await del0.apply(this, arguments); registra(col, id, 'excluiu', {}); return r; };
+  if (typeof bulkWrite === 'function') { const b0 = bulkWrite; window.bulkWrite = async function (ops, title) { lote++; try { return await b0.apply(this, arguments); } finally { lote--; if (ops && ops.length && !expl.some(x => Date.now() - x.t < 15000)) { const por = {}; ops.forEach(([c]) => por[c] = (por[c] || 0) + 1); setTimeout(() => { if (expl.some(x => Date.now() - x.t < 20000)) return; patch0('audit', TODAY(), { e: { [uid()]: { t: Date.now(), u: ST.me || 'local', a: 'gravação em lote', c: '', i: '', d: (title || 'Gravação') + ' — ' + Object.entries(por).map(([c, n]) => n + ' ' + (MOD[c] || c)).join(', '), auto: true } } }).catch(() => { }); }, 2500); } } }; }
+})();
 </script>
 <script>boot();
 </script>
