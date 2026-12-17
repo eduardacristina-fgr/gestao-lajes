@@ -4496,12 +4496,12 @@ VIEWS.avc = {
 /* acesso rápido do encarregado */
 function diarioRapido() {
   const eq = TAB.dqEq ?? (F.equipe || ''); const ed = can('dia', 'e');
-  const and = acompRows('').filter(r => (!eq || r.eq === eq) && !fvsFechou(r.c, r.p));
+  const and = acompRows('').filter(r => (!eq || r.eq === eq) && !fvsFechou(r.c, r.p) && !dqOculta(r.c, r.p, r.l));
   const lim = addD(TODAY(), 7); const ja = new Set(and.map(r => r.c.id + r.p)); const prog = [];
   const wk = isoWeek(TODAY());
   const ppcCasas = {}; ppcActs().forEach(a => { const s = ppcServ(a); if (!s) return; if (!Object.keys(a.dias || {}).some(d => isoWeek(d) === wk && d >= TODAY())) return; ppcCasas[a.casaId + s.pav] = a; });
   fCasas().forEach(c => casaPavs(c).forEach(p => {
-    if (ja.has(c.id + p)) return; const l = lajeInfo(c, p); if (!l || l.done || l.and || l.st === 'Finalizada') return;
+    if (ja.has(c.id + p)) return; if (dqOculta(c, p, lajeInfo(c, p))) return; const l = lajeInfo(c, p); if (!l || l.done || l.and || l.st === 'Finalizada') return;
     const a = ppcCasas[c.id + p]; const pI = l.pIni;
     if (!a && !(pI && pI <= lim && pI >= addD(TODAY(), -15))) return;
     const e0 = l.xs[0] && l.xs[0].e; const eqId = (e0 && pe(c.id, e0.id).equipeId) || (a && (L('equipe').find(x => a.equipe && normT(a.equipe).includes(normT(x.resp || x.nome).replace(/^EQUIPE /, ''))) || {}).id) || '';
@@ -4518,16 +4518,46 @@ function diarioRapido() {
   const card = (r, kind) => { const im = kind === 'and' ? imps(r) : []; const cur = kind === 'and' ? r.l.cur : r.e0; const eqN = N('equipe', kind === 'and' ? r.eq : r.eqId);
     return `<div class="card" style="margin:0;padding:12px;border-left:4px solid ${im.length ? 'var(--red)' : kind === 'and' ? 'var(--blue)' : 'var(--pur)'}">
     <div class="row"><b style="font-size:18px">${esc(r.c.ident)}</b><span class="chip">${esc(r.p)}</span>${r.c.seqPlan != null ? `<span class="mute small" title="Posição na ordem de entrega do cronograma">entrega nº ${r.c.seqPlan}</span>` : ''}${cur ? repChip(r.c.id, cur.id) : ''}${kind === 'and' ? `<span class="cod" style="background:${codeColor(r.p, cur ? cur.ordem : 0)};color:${codeTxt(r.p, cur ? cur.ordem : 0)}">${cur ? cur.ordem : '—'}</span>` : `<span class="chip c-pur">${r.a ? 'No PPC da semana' : 'Início previsto ' + br(r.pI)}</span>`}${im.length ? `<button class="chip c-red" style="border:0;cursor:pointer" data-a="impLajeVer" data-c="${esc(r.c.id)}" data-p="${esc(r.p)}" title="${esc(im.map(i => br(i.data) + ' ' + i.causa).join('\n'))}">⚠ ${im.length} imprevisto(s)</button>` : ''}</div>
-    <div class="small" style="margin:6px 0">${cur ? esc(cur.ordem + '. ' + nomeEt(cur)) : ''}<br><span class="mute">Equipe: ${esc(eqN === '—' ? 'não informada' : eqN)}</span>${ed && cur ? ` <button class="sm ghost" data-a="dqEqMud" data-c="${esc(r.c.id)}" data-p="${esc(r.p)}" data-e="${esc(cur.id)}" data-q="${esc((kind === 'and' ? r.eq : r.eqId) || '')}" title="Trocar a equipe desta casa" style="padding:1px 6px">⇄ Mudar equipe</button>` : ''}<br>${dqUltHtml(r.c, r.p, r.l)}${kind === 'and' && cur && r.dias != null ? ' · ' + diasChip(r.dias, cur, r.c) : ''}</div>
+    <div class="small" style="margin:6px 0">${cur ? esc(cur.ordem + '. ' + nomeEt(cur)) : ''}<br><span class="mute">Equipe: ${esc(eqN === '—' ? 'não informada' : eqN)}</span>${ed && cur ? ` <button class="sm ghost" data-a="dqEqMud" data-c="${esc(r.c.id)}" data-p="${esc(r.p)}" data-e="${esc(cur.id)}" data-q="${esc((kind === 'and' ? r.eq : r.eqId) || '')}" title="Trocar a equipe desta casa" style="padding:1px 6px">⇄ Mudar equipe</button> <button class="sm ghost" data-a="dqTirar" data-c="${esc(r.c.id)}" data-p="${esc(r.p)}" data-e="${esc(cur.id)}" data-k="${kind}" title="Tirar esta casa do Diário de produção" style="padding:1px 6px;color:var(--red)">🗑 Tirar</button>` : ''}<br>${dqUltHtml(r.c, r.p, r.l)}${kind === 'and' && cur && r.dias != null ? ' · ' + diasChip(r.dias, cur, r.c) : ''}</div>
     ${ed && cur ? `<div class="row" style="gap:6px;flex-wrap:wrap">${kind === 'and' ? `<button class="sm" data-a="dqConc" data-c="${esc(r.c.id)}" data-e="${esc(cur.id)}">✓ Concluir ${cur.ordem}</button>` : `<button class="sm" data-a="dqIni" data-c="${esc(r.c.id)}" data-e="${esc(cur.id)}" data-q="${esc(r.eqId || '')}">▶ Iniciar ${cur.ordem}</button>`}<button class="sm" data-a="dqRep" data-c="${esc(r.c.id)}" data-e="${esc(cur.id)}" data-q="${esc(kind === 'and' ? (r.eq || '') : r.eqId)}" title="A mesma atividade continuou hoje (baixa produtividade) ou não começou">↻ Repetir ${cur.ordem}</button><button class="sm ghost" data-a="dqImp" data-c="${esc(r.c.id)}" data-e="${esc(cur.id)}">⚠ Imprevisto</button></div>` : ''}</div>`; };
   const nEqP = (() => { try { return efetivoDados(TODAY()).k; } catch (e) { return null; } })();
   return `<div class="card"><div class="row" style="gap:8px;flex-wrap:wrap"><h2 style="margin:0">Acompanhamento das lajes</h2>${nEqP ? `<button class="sm ${nEqP.eqP ? '' : 'ghost'}" data-a="efetivo" title="Abrir o Efetivo de hoje para lançar a presença">👷 Efetivo de hoje: ${nEqP.eqP}/${nEqP.eqT} equipes · ${nEqP.fP} presentes</button>` : ''}<span class="sp"></span><label class="small">Minha equipe <select data-c="dqEq"><option value="">Todas</option>${L('equipe').map(x => `<option value="${esc(x.id)}" ${x.id === eq ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></label></div>
     <p class="mute small" style="margin:6px 0 0">Situação das lajes de cada equipe. A <b>presença e a produção do dia</b> ficam só no <b>Efetivo de hoje</b> (funcionários da equipe e casas puxadas do acompanhamento diário). Aqui ficam as ações da etapa: <b>Concluir</b> fecha a etapa com a data de hoje e inicia a próxima; <b>Iniciar</b> começa a etapa programada; <b>Repetir</b> registra que a mesma atividade continuou.</p></div>
   <h3 style="margin:14px 0 8px">Em andamento (${and.length}) ${and.length ? (() => { const f = and.filter(r => dqUlt(r.c, r.p, r.l) === TODAY()).length; return `<span class="chip ${f === and.length ? 'c-ok' : 'c-red'}" style="font-size:12px;font-weight:600" title="Casas em andamento com algum registro hoje">${f === and.length ? '✓' : '⚠'} Atualizadas hoje: ${f} de ${and.length}</span>`; })() : ''}</h3>${porPav(and, 'and', 'Nenhuma laje em andamento para esta equipe.')}
   <h3 style="margin:14px 0 8px">Programadas (${prog.length}) <span class="mute small" style="font-weight:400">início previsto até ${br(lim)} ou no PPC importado desta semana</span></h3>${porPav(prog, 'prog', 'Nenhuma laje programada para os próximos 7 dias.', 30)}
+  ${(() => { const oc = dqOcultas(); return oc.length ? `<details style="margin-top:10px"><summary class="small mute">${oc.length} casa(s) tirada(s) do Diário</summary><div class="small" style="margin-top:6px">${oc.map(o => `<div class="row" style="gap:8px"><b>${esc(o.c.ident)}</b> ${esc(o.p)} <span class="mute">tirada em ${br(o.x.d)} por ${esc(uname(o.x.u))}${o.x.mot ? ' — ' + esc(o.x.mot) : ''}</span>${ed ? `<button class="sm ghost" data-a="dqVolta" data-c="${esc(o.c.id)}" data-p="${esc(o.p)}">↩ Voltar para o Diário</button>` : ''}</div>`).join('')}</div></details>` : ''; })()}
   <div style="height:14px"></div>`;
 }
 CHG.dqEq = t => { TAB.dqEq = t.value; render(); };
+/* casas tiradas do Diário de produção: voltam sozinhas se houver um registro novo depois da data em que foram tiradas */
+const dqOcX = (cid, p) => { const g = S.prog && S.prog[cid]; return g && g.dqOc && g.dqOc[p]; };
+function dqOculta(c, p, l) { const x = c && dqOcX(c.id, p); if (!x || !x.d) return false; const u = dqUlt(c, p, l); return !u || u <= x.d; }
+function dqOcultas() { const out = []; Object.values(S.prog || {}).forEach(g => Object.entries((g && g.dqOc) || {}).forEach(([p, x]) => { const c = S.casa[g.casaId || g.id]; if (x && c && dqOculta(c, p, lajeInfo(c, p))) out.push({ c, p, x }); })); return out.sort((a, b) => String(a.c.ident).localeCompare(b.c.ident, 'pt-BR', { numeric: true })); }
+ACT.dqTirar = t => {
+  if (!need('dia')) return; const c = S.casa[t.dataset.c], p = t.dataset.p, e = S.etapa[t.dataset.e]; if (!c) return;
+  const x = e ? pe(c.id, e.id) : {}; const podeDesf = t.dataset.k === 'and' && e && stE(x) === 'Em andamento' && x.rIni === TODAY() && !repsDe(x).length;
+  const dlg = modal('Tirar do Diário — ' + c.ident + ' · laje ' + p, `<div class="form">
+    ${podeDesf ? `<div class="f full"><label class="ck"><input type="radio" name="tqT" value="desf" checked> Desfazer o início da etapa <b>${e.ordem}. ${esc(nomeEt(e))}</b> (iniciada hoje por engano). A etapa volta para “não iniciada”.</label></div>` : ''}
+    <div class="f full"><label class="ck"><input type="radio" name="tqT" value="ocultar" ${podeDesf ? '' : 'checked'}> Só tirar a casa do Diário. Os dados da casa continuam como estão; ela volta sozinha para o Diário quando houver um registro novo (etapa iniciada, concluída, repetição, lançamento ou imprevisto).</label></div>
+    <div class="f full"><label class="req" for="tqM">Motivo</label><input id="tqM" placeholder="Ex.: casa lançada por engano"></div></div><div class="formerr" id="tqErr" hidden></div>`,
+    { foot: '<button data-a="mclose">Cancelar</button><button class="pri" id="tqOk" style="background:var(--red);border-color:var(--red)">Tirar do Diário</button>' });
+  dlg.querySelector('#tqOk').onclick = async () => {
+    const tipo = (dlg.querySelector('input[name=tqT]:checked') || {}).value; const mot = dlg.querySelector('#tqM').value.trim(); const er = dlg.querySelector('#tqErr');
+    if (!mot) { er.hidden = false; er.textContent = 'Informe o motivo.'; return; }
+    closeModal();
+    if (tipo === 'desf') {
+      await patch('prog', c.id, { casaId: c.id, e: { [e.id]: { st: '', rIni: '', imp: false } } });
+      logA('desfez início de etapa (diário)', 'prog', c.id, `${c.ident} ${p} ${e.ordem}. ${nomeEt(e)} — ${mot}`);
+      if (lajeInfo(c, p) && (lajeInfo(c, p).and || lajeInfo(c, p).done)) await patch('prog', c.id, { casaId: c.id, dqOc: { [p]: { d: TODAY(), u: ST.me || 'local', mot } } });
+      toast(`Início da etapa ${e.ordem} desfeito na ${c.ident}.`);
+    } else {
+      await patch('prog', c.id, { casaId: c.id, dqOc: { [p]: { d: TODAY(), u: ST.me || 'local', mot } } });
+      logA('tirou casa do diário', 'prog', c.id, `${c.ident} ${p} — ${mot}`);
+      toast(`${c.ident} (${p}) saiu do Diário de produção.`);
+    }
+  };
+};
+ACT.dqVolta = async t => { if (!need('dia')) return; const c = S.casa[t.dataset.c], p = t.dataset.p; if (!c) return; await patch('prog', c.id, { casaId: c.id, dqOc: { [p]: null } }); logA('voltou casa para o diário', 'prog', c.id, `${c.ident} ${p}`); toast(`${c.ident} (${p}) voltou para o Diário.`); };
 /* última atualização registrada na laje da casa: etapas iniciadas/concluídas, repetições, lançamentos do diário, imprevistos e concretagem */
 function dqUlt(c, p, l) {
   const ds = []; const hoje = TODAY();
