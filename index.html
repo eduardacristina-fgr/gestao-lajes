@@ -6689,7 +6689,7 @@ ACT.rastDesfLinha = () => { if (!need('con')) return; const k = S.conc[RAST.conc
    Executada = FVS da laje encerrada. Em execução = laje iniciada (etapas em andamento ou concluídas) sem FVS encerrada.
    A executar = previsão de início da laje (cronograma); previsões vencidas entram no mês atual.
    ============================================================ */
-const KTF = { meses: 6, incExec: false, modo: 'meta', meta: { Superior: 6, Cobertura: 6 } };
+const KTF = { meses: 6, incExec: false, modo: 'meta', dep: false, meta: { Superior: 6, Cobertura: 6 } };
 function ktfLajes() {
   const hoje = TODAY(); const out = [];
   L('casa').forEach(c => casaPavs(c).forEach(p => {
@@ -6727,7 +6727,7 @@ function ktfSimMeta(ls, ateMes) {
     let n = 0; const resto = [];
     while (fila.Cobertura.length && n < cap.Cobertura) { const x = fila.Cobertura.shift(); const s = semSup[x.c.id];
       const temSup = (x.c.tipologia && casaPavs(x.c).includes('Superior'));
-      if (temSup && (!s || (s !== '0000-00-00' && ktfAddD(s, 7 * gapSem(x.c)) > sem))) { resto.push(x); continue; }
+      if (KTF.dep && temSup && (!s || (s !== '0000-00-00' && ktfAddD(s, 7 * gapSem(x.c)) > sem))) { resto.push(x); continue; }
       plan.set(x, sem); n++; }
     fila.Cobertura = resto.concat(fila.Cobertura).sort(cmp);
     sem = ktfAddD(sem, 7);
@@ -6767,8 +6767,9 @@ function kitifHtml() {
     <label class="small">Previsão <select data-c="ktfModo"><option value="meta" ${KTF.modo !== 'crono' ? 'selected' : ''}>pela meta semanal + ordem de entrega</option><option value="crono" ${KTF.modo === 'crono' ? 'selected' : ''}>pelas datas do cronograma</option></select></label>
     <label class="small">Meta/semana: superiores <input type="number" min="0" style="width:52px" data-c="ktfMetaS" value="${KTF.meta.Superior}"> coberturas <input type="number" min="0" style="width:52px" data-c="ktfMetaC" value="${KTF.meta.Cobertura}"></label>
     <label class="small ck"><input type="checkbox" data-c="ktfExec" ${KTF.incExec ? 'checked' : ''}> Incluir lajes em execução no mês atual</label>
+    ${KTF.modo !== 'crono' ? `<label class="small ck" title="Desmarcado: as coberturas seguem só a ordem de entrega, para cumprir a meta. Marcado: a cobertura de cada casa só entra depois da superior dela."><input type="checkbox" data-c="ktfDep" ${KTF.dep ? 'checked' : ''}> Cobertura só depois da superior da casa</label>` : ''}
     <button data-a="ktfXlsx">⬇ Excel</button></div>
-    <p class="mute small" style="margin:6px 0 0">Laje <b>executada</b> = FVS da laje encerrada (sai da conta). <b>Em execução</b> = laje já iniciada e FVS ainda aberta: o kit já está na casa, ela não entra na conta (a não ser que marque a opção) e ocupa a meta da semana atual. ${KTF.modo === 'crono' ? 'Previsão <b>pelas datas do cronograma</b>: cada laje entra no mês da data prevista de início; previsões vencidas entram no mês atual.' : `Previsão <b>pela meta</b>: a cada semana entram as próximas lajes na <b>ordem de entrega</b> (nº de entrega do cronograma), até ${KTF.meta.Superior} superiores (sobrado ou térrea) e ${KTF.meta.Cobertura} coberturas. A cobertura de cada casa só entra depois da superior dela, respeitando o intervalo entre as duas lajes no cronograma. A semana conta no mês da sua segunda-feira; no mês atual, só as semanas a partir desta.`}</p>
+    <p class="mute small" style="margin:6px 0 0">Laje <b>executada</b> = FVS da laje encerrada (sai da conta). <b>Em execução</b> = laje já iniciada e FVS ainda aberta: o kit já está na casa, ela não entra na conta (a não ser que marque a opção) e ocupa a meta da semana atual. ${KTF.modo === 'crono' ? 'Previsão <b>pelas datas do cronograma</b>: cada laje entra no mês da data prevista de início; previsões vencidas entram no mês atual.' : `Previsão <b>pela meta</b>: a cada semana entram as próximas lajes na <b>ordem de entrega</b> (nº de entrega do cronograma), até ${KTF.meta.Superior} superiores (sobrado ou térrea) e ${KTF.meta.Cobertura} coberturas. ${KTF.dep ? 'A cobertura de cada casa só entra depois da superior dela, respeitando o intervalo entre as duas lajes no cronograma (pode ficar abaixo da meta).' : 'Superiores e coberturas seguem cada uma a sua fila na ordem de entrega, sempre completando a meta da semana.'} A semana conta no mês da sua segunda-feira; no mês atual, só as semanas a partir desta.`}</p>
     <div class="kpis" style="margin-top:10px">
       <div class="kpi good"><span>Executadas (FVS encerrada)</span><b>${cnt('exec', 'Superior') + cnt('exec', 'Cobertura')}</b><small>Superior ${cnt('exec', 'Superior')} · Cobertura ${cnt('exec', 'Cobertura')}</small></div>
       <div class="kpi"><span>Em execução</span><b>${andam.length}</b><small>Superior ${cnt('and', 'Superior')} · Cobertura ${cnt('and', 'Cobertura')}</small></div>
@@ -6793,6 +6794,7 @@ function kitifHtml() {
 CHG.ktfMeses = t => { KTF.meses = +t.value; render(); };
 CHG.ktfExec = t => { KTF.incExec = t.checked; render(); };
 CHG.ktfModo = t => { KTF.modo = t.value; render(); };
+CHG.ktfDep = t => { KTF.dep = t.checked; render(); };
 CHG.ktfMetaS = t => { KTF.meta.Superior = Math.max(0, +t.value || 0); render(); };
 CHG.ktfMetaC = t => { KTF.meta.Cobertura = Math.max(0, +t.value || 0); render(); };
 ACT.ktfXlsx = () => {
