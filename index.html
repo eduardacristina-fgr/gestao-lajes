@@ -6757,6 +6757,19 @@ ACT.ktfXlsx = () => {
   const s3 = { name: 'Lajes previstas', head: ['Mês', 'Casa', 'Laje', 'Tipologia', 'Situação', 'Início previsto', 'Kit'], rows: P.alvo.filter(x => meses.includes(x.mes)).sort((a, b) => a.mes.localeCompare(b.mes) || String(a.prev).localeCompare(String(b.prev))).map(x => [ktfMesNome(x.mes), x.c.ident, x.p, x.c.tipologia || '', x.st === 'and' ? 'Em execução' : x.venc ? 'Previsão vencida' : 'A executar', br(x.prev), x.kit ? x.kit.nome : 'sem kit']) };
   saveFile('Kitificacao ' + TODAY() + '.xlsx', toXlsx([s1, s2, s3]));
 };
+
+/* kits por fachada: um kit com o campo "fachadas" (ex.: "FC0,FC1") vale só para casas dessas fachadas;
+   o kit sem "fachadas" da mesma tipologia e laje vale para as demais */
+(function () {
+  if (typeof kitFor !== 'function') return;
+  const fachs = k => String(k.fachadas || '').split(/[,;]/).map(s => s.trim().toUpperCase()).filter(Boolean);
+  window.kitFor = function (c, pav) {
+    if (!c) return null;
+    const cand = L('kit').filter(k => (!k.pav || k.pav === pav) && (!k.tipologias || String(k.tipologias).split(/[,;]/).map(s => s.trim()).includes(c.tipologia)));
+    const f = String(c.fachada || '').trim().toUpperCase();
+    return cand.find(k => fachs(k).length && f && fachs(k).includes(f)) || cand.find(k => !fachs(k).length) || null;
+  };
+})();
 </script>
 <script>boot();
 </script>
