@@ -6712,27 +6712,25 @@ function ktfSemanasRest(m) { const hoje = TODAY(); const seg0 = ktfSeg(hoje); co
 /* Previsão pela META: a cada semana entram as próximas lajes da ordem de entrega (sequência do cronograma, nº de entrega),
    até 6 superiores (sobrado ou térrea) e 6 coberturas. A cobertura de uma casa só entra depois da superior dela,
    respeitando o intervalo do cronograma entre as duas (mínimo de 1 semana). Lajes em execução ocupam a semana atual. */
-function ktfSimMeta(ls, ateMes) {
-  const seg0 = ktfSeg(TODAY()); const ord = x => [x.c.seqPlan != null && x.c.seqPlan !== '' ? +x.c.seqPlan : 1e9, (x.c.etapaEnt || 99), String(x.c.ident)];
+function ktfSimMeta(ls, meses) {
+  /* Meta mensal = meta semanal × 4 semanas (6 superiores + 6 coberturas por semana = 24 + 24 = 48 lajes no mês).
+     As lajes entram na ordem de entrega (nº de entrega do cronograma), cada tipo na sua fila.
+     No mês atual, descontam-se as lajes já concretadas neste mês e as que estão em execução. */
+  const ord = x => [x.c.seqPlan != null && x.c.seqPlan !== '' ? +x.c.seqPlan : 1e9, (x.c.etapaEnt || 99), String(x.c.ident)];
   const cmp = (a, b) => { const A = ord(a), B = ord(b); return A[0] - B[0] || A[1] - B[1] || A[2].localeCompare(B[2], 'pt-BR', { numeric: true }); };
   const fila = { Superior: ls.filter(x => x.st === 'fut' && x.p === 'Superior').sort(cmp), Cobertura: ls.filter(x => x.st === 'fut' && x.p === 'Cobertura').sort(cmp) };
-  const semSup = {}; // casaId -> semana (segunda) em que a superior foi/será feita
-  ls.forEach(x => { if (x.p !== 'Superior') return; if (x.st === 'exec') semSup[x.c.id] = '0000-00-00'; else if (x.st === 'and') semSup[x.c.id] = seg0; });
-  const gapSem = c => { const a = ((c.frente || {}).Superior || {}).ini, b = ((c.frente || {}).Cobertura || {}).ini; const l1 = lajeInfo(c, 'Superior') || {}, l2 = lajeInfo(c, 'Cobertura') || {}; const s = a || l1.pIni, t = b || l2.pIni; if (!s || !t) return 4; return Math.max(1, Math.round((pd(t) - pd(s)) / 6048e5)); };
-  const usoAtual = { Superior: ls.filter(x => x.st === 'and' && x.p === 'Superior').length, Cobertura: ls.filter(x => x.st === 'and' && x.p === 'Cobertura').length };
-  const plan = new Map(); let sem = seg0; const fim = ateMes + '-31'; let guard = 0;
-  while (sem <= fim && (fila.Superior.length || fila.Cobertura.length) && guard++ < 300) {
-    const cap = { Superior: KTF.meta.Superior - (sem === seg0 ? usoAtual.Superior : 0), Cobertura: KTF.meta.Cobertura - (sem === seg0 ? usoAtual.Cobertura : 0) };
-    for (let n = 0; n < cap.Superior && fila.Superior.length; n++) { const x = fila.Superior.shift(); plan.set(x, sem); semSup[x.c.id] = sem; }
-    let n = 0; const resto = [];
-    while (fila.Cobertura.length && n < cap.Cobertura) { const x = fila.Cobertura.shift(); const s = semSup[x.c.id];
-      const temSup = (x.c.tipologia && casaPavs(x.c).includes('Superior'));
-      if (KTF.dep && temSup && (!s || (s !== '0000-00-00' && ktfAddD(s, 7 * gapSem(x.c)) > sem))) { resto.push(x); continue; }
-      plan.set(x, sem); n++; }
-    fila.Cobertura = resto.concat(fila.Cobertura).sort(cmp);
-    sem = ktfAddD(sem, 7);
-  }
-  return plan;
+  const mAtual = ktfMes(TODAY());
+  const feitoMes = p => ls.filter(x => x.p === p && ((x.st === 'exec' && ktfMes(x.l.concData || x.l.rFim || '') === mAtual) || x.st === 'and')).length;
+  const plan = new Map(); const info = {};
+  meses.forEach(m => {
+    info[m] = {};
+    ['Superior', 'Cobertura'].forEach(p => {
+      const meta = KTF.meta[p] * 4; const ja = m === mAtual ? feitoMes(p) : 0; const cap = Math.max(0, meta - ja);
+      info[m][p] = { meta, ja, cap };
+      for (let n = 0; n < cap && fila[p].length; n++) { const x = fila[p].shift(); plan.set(x, { mes: m, sem: Math.min(4, Math.floor((n + ja) / Math.max(1, KTF.meta[p])) + 1) }); }
+    });
+  });
+  return { plan, info };
 }
 function ktfPlano() {
   const ls = ktfLajes(); const mAtual = ktfMes(TODAY());
@@ -6741,14 +6739,14 @@ function ktfPlano() {
   if (KTF.modo === 'crono') {
     alvo = ls.filter(x => x.st === 'fut' || (KTF.incExec && x.st === 'and')).map(x => ({ ...x, mes: x.st === 'and' ? mAtual : (!x.prev ? '' : ktfMes(x.prev) < mAtual ? mAtual : ktfMes(x.prev)), venc: x.st === 'fut' && x.prev && ktfMes(x.prev) < mAtual }));
   } else {
-    const plan = ktfSimMeta(ls, meses[meses.length - 1]);
-    alvo = ls.filter(x => x.st === 'fut' || (KTF.incExec && x.st === 'and')).map(x => { const s = x.st === 'and' ? ktfSeg(TODAY()) : plan.get(x); return { ...x, sem: s || '', mes: s ? ktfMes(s) : '', venc: x.st === 'fut' && x.prev && ktfMes(x.prev) < mAtual }; });
+    const sim = ktfSimMeta(ls, meses); var simInfo = sim.info;
+    alvo = ls.filter(x => x.st === 'fut' || (KTF.incExec && x.st === 'and')).map(x => { const s = x.st === 'and' ? { mes: mAtual, sem: 0 } : sim.plan.get(x); return { ...x, sem: s ? s.sem : '', mes: s ? s.mes : '', venc: x.st === 'fut' && x.prev && ktfMes(x.prev) < mAtual }; });
   }
   const noHor = alvo.filter(x => meses.includes(x.mes));
   const grupos = {}; noHor.forEach(x => { const g = (x.c.tipologia || '?') + '|' + x.p + '|' + (x.kit ? x.kit.id : ''); (grupos[g] = grupos[g] || {})[x.mes] = (grupos[g][x.mes] || 0) + 1; });
   const mat = {}; noHor.forEach(x => { if (!x.kit) return; kitQtd(x.kit, x.c, x.p).forEach(i => { const r = mat[i.matId] = mat[i.matId] || {}; r[x.mes] = (r[x.mes] || 0) + i.qtd; }); });
-  const metaMes = (p, m) => KTF.meta[p] * ktfSemanasRest(m).length;
-  return { ls, meses, mAtual, alvo, noHor, grupos, mat, metaMes };
+  const metaMes = (p, m) => KTF.modo === 'crono' ? KTF.meta[p] * ktfSemanasRest(m).length : KTF.meta[p] * 4;
+  return { ls, meses, mAtual, alvo, noHor, grupos, mat, metaMes, simInfo: typeof simInfo !== 'undefined' ? simInfo : null };
 }
 function kitifHtml() {
   const P = ktfPlano(); const { ls, meses, grupos, mat } = P;
@@ -6767,9 +6765,8 @@ function kitifHtml() {
     <label class="small">Previsão <select data-c="ktfModo"><option value="meta" ${KTF.modo !== 'crono' ? 'selected' : ''}>pela meta semanal + ordem de entrega</option><option value="crono" ${KTF.modo === 'crono' ? 'selected' : ''}>pelas datas do cronograma</option></select></label>
     <label class="small">Meta/semana: superiores <input type="number" min="0" style="width:52px" data-c="ktfMetaS" value="${KTF.meta.Superior}"> coberturas <input type="number" min="0" style="width:52px" data-c="ktfMetaC" value="${KTF.meta.Cobertura}"></label>
     <label class="small ck"><input type="checkbox" data-c="ktfExec" ${KTF.incExec ? 'checked' : ''}> Incluir lajes em execução no mês atual</label>
-    ${KTF.modo !== 'crono' ? `<label class="small ck" title="Desmarcado: as coberturas seguem só a ordem de entrega, para cumprir a meta. Marcado: a cobertura de cada casa só entra depois da superior dela."><input type="checkbox" data-c="ktfDep" ${KTF.dep ? 'checked' : ''}> Cobertura só depois da superior da casa</label>` : ''}
     <button data-a="ktfXlsx">⬇ Excel</button></div>
-    <p class="mute small" style="margin:6px 0 0">Laje <b>executada</b> = FVS da laje encerrada (sai da conta). <b>Em execução</b> = laje já iniciada e FVS ainda aberta: o kit já está na casa, ela não entra na conta (a não ser que marque a opção) e ocupa a meta da semana atual. ${KTF.modo === 'crono' ? 'Previsão <b>pelas datas do cronograma</b>: cada laje entra no mês da data prevista de início; previsões vencidas entram no mês atual.' : `Previsão <b>pela meta</b>: a cada semana entram as próximas lajes na <b>ordem de entrega</b> (nº de entrega do cronograma), até ${KTF.meta.Superior} superiores (sobrado ou térrea) e ${KTF.meta.Cobertura} coberturas. ${KTF.dep ? 'A cobertura de cada casa só entra depois da superior dela, respeitando o intervalo entre as duas lajes no cronograma (pode ficar abaixo da meta).' : 'Superiores e coberturas seguem cada uma a sua fila na ordem de entrega, sempre completando a meta da semana.'} A semana conta no mês da sua segunda-feira; no mês atual, só as semanas a partir desta.`}</p>
+    <p class="mute small" style="margin:6px 0 0">Laje <b>executada</b> = FVS da laje encerrada (sai da conta). <b>Em execução</b> = laje já iniciada e FVS ainda aberta: o kit já está na casa, ela não entra na conta (a não ser que marque a opção) e ocupa a meta da semana atual. ${KTF.modo === 'crono' ? 'Previsão <b>pelas datas do cronograma</b>: cada laje entra no mês da data prevista de início; previsões vencidas entram no mês atual.' : `Previsão <b>pela meta</b>: todo mês tem 4 semanas de entrega, então a meta do mês é ${KTF.meta.Superior} × 4 = <b>${KTF.meta.Superior * 4} superiores</b> (sobrado ou térrea) + ${KTF.meta.Cobertura} × 4 = <b>${KTF.meta.Cobertura * 4} coberturas</b> = <b>${(KTF.meta.Superior + KTF.meta.Cobertura) * 4} lajes</b>. As lajes entram na <b>ordem de entrega</b> (nº de entrega do cronograma), cada tipo na sua fila. No mês atual, descontam-se as lajes já concretadas neste mês e as que estão em execução (o kit delas já saiu).`}</p>
     <div class="kpis" style="margin-top:10px">
       <div class="kpi good"><span>Executadas (FVS encerrada)</span><b>${cnt('exec', 'Superior') + cnt('exec', 'Cobertura')}</b><small>Superior ${cnt('exec', 'Superior')} · Cobertura ${cnt('exec', 'Cobertura')}</small></div>
       <div class="kpi"><span>Em execução</span><b>${andam.length}</b><small>Superior ${cnt('and', 'Superior')} · Cobertura ${cnt('and', 'Cobertura')}</small></div>
@@ -6781,12 +6778,13 @@ function kitifHtml() {
   <div class="card"><h2>Kits por mês</h2><div class="tbl"><table class="compact"><thead><tr><th>Tipologia · laje</th><th>Kit</th>${meses.map(m => `<th class="n">${ktfMesNome(m)}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>
     ${gk.map(g => { const k = kitDe(g); return `<tr><td><b>${esc(g.split('|').slice(0, 2).join(' · '))}</b></td><td class="small">${k ? esc(k.nome) + (k.base !== 'laje' ? ' <span class="chip c-yel" title="Quantidades ainda por m² do orçamento; troque pelas peças do projeto">por m²</span>' : ' <span class="chip c-ok">projeto</span>') : '<span class="chip c-red">sem kit</span>'}</td>${meses.map(m => `<td class="n">${grupos[g][m] || ''}</td>`).join('')}<td class="n"><b>${sum(meses, m => grupos[g][m] || 0)}</b></td></tr>`; }).join('') || `<tr><td colspan="${meses.length + 3}" class="empty">Nenhuma laje prevista no período.</td></tr>`}
     </tbody><tfoot>
-    ${['Superior', 'Cobertura'].map(p => `<tr><td>Total ${p}${p === 'Superior' ? ' <span class="small mute">(sobrado + térrea)</span>' : ''}</td><td class="small mute">meta ${KTF.meta[p]}/semana</td>${meses.map(m => { const v = totPav(p, m), sm = ktfSemanasRest(m).length, mt = P.metaMes(p, m); return `<td class="n" title="Meta do mês: ${mt} = ${KTF.meta[p]} × ${sm} semana(s)"><b>${v}</b><br><span class="small" style="color:${v > mt ? 'var(--red)' : v < mt ? 'var(--org,#e8590c)' : 'var(--mute)'}">meta ${mt}</span></td>`; }).join('')}<td class="n"><b>${sum(meses, m => totPav(p, m))}</b></td></tr>`).join('')}
+    ${['Superior', 'Cobertura'].map(p => `<tr><td>Total ${p}${p === 'Superior' ? ' <span class="small mute">(sobrado + térrea)</span>' : ''}</td><td class="small mute">meta ${KTF.meta[p]}/semana</td>${meses.map(m => { const v = totPav(p, m), mt = P.metaMes(p, m); const inf = P.simInfo && P.simInfo[m] && P.simInfo[m][p]; const ja = inf ? inf.ja : 0; const ok = v + ja; return `<td class="n" title="Meta do mês: ${mt} = ${KTF.meta[p]} por semana × 4 semanas${ja ? ` · ${ja} já concretada(s) ou em execução neste mês` : ''}"><b>${v}</b>${ja ? `<span class="small mute"> + ${ja} feitas</span>` : ''}<br><span class="small" style="color:${KTF.modo === 'crono' ? (v > mt ? 'var(--red)' : 'var(--mute)') : ok < mt ? 'var(--org,#e8590c)' : 'var(--ok)'}">meta ${mt}</span></td>`; }).join('')}<td class="n"><b>${sum(meses, m => totPav(p, m))}</b></td></tr>`).join('')}
     <tr><td><b>Total de kits</b></td><td></td>${meses.map(m => `<td class="n"><b>${totMes(m)}</b></td>`).join('')}<td class="n"><b>${sum(meses, totMes)}</b></td></tr></tfoot></table></div>
-    <p class="mute small">Meta do mês = lajes por semana × semanas do mês (segundas-feiras; no mês atual, só as que faltam). Em laranja: abaixo da meta (faltam lajes liberadas na ordem de entrega — ex.: cobertura esperando a superior da casa). Em vermelho: acima da meta.</p></div>
-  ${KTF.modo !== 'crono' ? (() => { const ws = {}; P.alvo.filter(x => x.sem && meses.includes(x.mes)).forEach(x => (ws[x.sem] = ws[x.sem] || []).push(x)); const ks = Object.keys(ws).sort().slice(0, 12);
-    return `<div class="card"><h2>Lajes por semana <span class="small mute" style="font-weight:400">(próximas ${ks.length} semanas, na ordem de entrega)</span></h2><div class="tbl"><table class="compact"><thead><tr><th>Semana</th><th>Superiores</th><th>Coberturas</th></tr></thead><tbody>${ks.map(w => { const l = ws[w].sort((a, b) => (+a.c.seqPlan || 0) - (+b.c.seqPlan || 0)); const f = p => l.filter(x => x.p === p).map(x => `<span title="nº de entrega ${esc(String(x.c.seqPlan ?? ''))} · ${esc(x.c.tipologia || '')}${x.st === 'and' ? ' · em execução' : ''}">${esc(x.c.ident)}${x.st === 'and' ? '*' : ''} <span class="mute">${esc(String(x.c.tipologia || '').replace('SB4Q3S', 'SB4').replace('SB3Q2S', 'SB3').replace('TR3Q2S', 'TR'))}</span></span>`).join(', ') || '<span class="mute">—</span>';
-      return `<tr><td>${br(w)}</td><td class="small">${f('Superior')}</td><td class="small">${f('Cobertura')}</td></tr>`; }).join('')}</tbody></table></div><p class="mute small">SB4 = SB4Q3S · SB3 = SB3Q2S · TR = térrea TR3Q2S. * em execução.</p></div>`; })() : ''}
+    <p class="mute small">${KTF.modo === 'crono' ? 'Meta do mês = lajes por semana × semanas do mês. Em vermelho: o cronograma passa da meta.' : `Meta do mês = lajes por semana × 4 semanas (${(KTF.meta.Superior + KTF.meta.Cobertura) * 4} lajes = ${(KTF.meta.Superior + KTF.meta.Cobertura) * 4} kits). No mês atual, “+ feitas” são as lajes já concretadas neste mês ou em execução, que já contam na meta. Em laranja: faltam lajes a executar para completar a meta.`}</p></div>
+  ${KTF.modo !== 'crono' ? (() => { const ws = {}; P.alvo.filter(x => x.sem && meses.includes(x.mes)).forEach(x => { const k = x.mes + '|' + x.sem; (ws[k] = ws[k] || []).push(x); }); const ks = Object.keys(ws).sort().slice(0, 12);
+    const ab = t => String(t || '').replace('SB4Q3S', 'SB4').replace('SB3Q2S', 'SB3').replace('TR3Q2S', 'TR');
+    return `<div class="card"><h2>Lajes por semana <span class="small mute" style="font-weight:400">(4 semanas por mês, ${KTF.meta.Superior} superiores + ${KTF.meta.Cobertura} coberturas por semana, na ordem de entrega)</span></h2><div class="tbl"><table class="compact"><thead><tr><th>Mês · semana</th><th>Superiores</th><th>Coberturas</th></tr></thead><tbody>${ks.map(w => { const [m, sw] = w.split('|'); const l = ws[w].sort((a, b) => (+a.c.seqPlan || 0) - (+b.c.seqPlan || 0)); const f = p => { const a = l.filter(x => x.p === p); return a.length ? `<b>${a.length}</b> · ` + a.map(x => `<span title="nº de entrega ${esc(String(x.c.seqPlan ?? ''))} · ${esc(x.c.tipologia || '')}">${esc(x.c.ident)} <span class="mute">${esc(ab(x.c.tipologia))}</span></span>`).join(', ') : '<span class="mute">—</span>'; };
+      return `<tr><td>${ktfMesNome(m)} · semana ${sw}</td><td class="small">${f('Superior')}</td><td class="small">${f('Cobertura')}</td></tr>`; }).join('')}</tbody></table></div><p class="mute small">SB4 = SB4Q3S · SB3 = SB3Q2S · TR = térrea TR3Q2S. No mês atual, as primeiras semanas já estão ocupadas pelas lajes feitas ou em execução.</p></div>`; })() : ''}
   <div class="card"><h2>Kit geral — quantidade de material por mês</h2><div class="tbl"><table class="compact"><thead><tr><th>Material</th><th>Un.</th>${meses.map(m => `<th class="n">${ktfMesNome(m)}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>
     ${mats.map(mm => { const r = mat[mm.id] || {}; const tot = sum(meses, m => r[m] || 0); const cm = vigM(mm.id); return `<tr><td>${esc(mm.nome)}${cm ? `<br><span class="small mute">${nf(tot * cm, 2)} m no período</span>` : ''}</td><td>${esc(mm.un || '')}</td>${meses.map(m => `<td class="n">${r[m] ? fmt(r[m], mm.un) : ''}</td>`).join('')}<td class="n"><b>${fmt(tot, mm.un)}</b></td></tr>`; }).join('') || `<tr><td colspan="${meses.length + 3}" class="empty">Sem materiais no período.</td></tr>`}
     </tbody></table></div><p class="mute small">Soma dos kits de cada laje prevista no mês. Vigotas e EPS em peças (projeto Lajeforro) onde o kit já foi atualizado; os demais ainda pelos coeficientes do orçamento.</p></div>`;
@@ -6802,7 +6800,7 @@ ACT.ktfXlsx = () => {
   const gk = Object.keys(grupos).sort();
   const s1 = { name: 'Kits por mês', head: ['Tipologia', 'Laje', 'Kit', ...meses.map(ktfMesNome), 'Total'], rows: gk.map(g => { const [t, p, kid] = g.split('|'); return [t, p, (S.kit[kid] || {}).nome || 'sem kit', ...meses.map(m => grupos[g][m] || 0), sum(meses, m => grupos[g][m] || 0)]; }) };
   const s2 = { name: 'Kit geral', head: ['Material', 'Un.', ...meses.map(ktfMesNome), 'Total'], rows: Object.keys(mat).map(id => { const m = S.mat[id] || {}; return [m.nome || id, m.un || '', ...meses.map(x => Math.round((mat[id][x] || 0) * 100) / 100), Math.round(sum(meses, x => mat[id][x] || 0) * 100) / 100]; }) };
-  const s3 = { name: 'Lajes previstas', head: ['Mês', 'Semana (segunda)', 'Nº entrega', 'Casa', 'Laje', 'Tipologia', 'Situação', 'Início no cronograma', 'Kit'], rows: P.alvo.filter(x => meses.includes(x.mes)).sort((a, b) => a.mes.localeCompare(b.mes) || String(a.sem || a.prev).localeCompare(String(b.sem || b.prev)) || (+a.c.seqPlan || 0) - (+b.c.seqPlan || 0)).map(x => [ktfMesNome(x.mes), x.sem ? br(x.sem) : '', x.c.seqPlan ?? '', x.c.ident, x.p, x.c.tipologia || '', x.st === 'and' ? 'Em execução' : 'A executar', br(x.prev), x.kit ? x.kit.nome : 'sem kit']) };
+  const s3 = { name: 'Lajes previstas', head: ['Mês', 'Semana do mês', 'Nº entrega', 'Casa', 'Laje', 'Tipologia', 'Situação', 'Início no cronograma', 'Kit'], rows: P.alvo.filter(x => meses.includes(x.mes)).sort((a, b) => a.mes.localeCompare(b.mes) || String(a.sem || a.prev).localeCompare(String(b.sem || b.prev)) || (+a.c.seqPlan || 0) - (+b.c.seqPlan || 0)).map(x => [ktfMesNome(x.mes), x.sem ? 'semana ' + x.sem : '', x.c.seqPlan ?? '', x.c.ident, x.p, x.c.tipologia || '', x.st === 'and' ? 'Em execução' : 'A executar', br(x.prev), x.kit ? x.kit.nome : 'sem kit']) };
   saveFile('Kitificacao ' + TODAY() + '.xlsx', toXlsx([s1, s2, s3]));
 };
 
