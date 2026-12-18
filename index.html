@@ -6049,7 +6049,8 @@ const rastPtsArr = str => String(str || '').trim().split(/\s+/).map(q => q.split
 const rastCorIdx = n => { const c = (RAST_CK || []).find(x => x.n === n); return c && c.cor != null && RAST_COR[c.cor] ? +c.cor : (Math.max(1, n) - 1) % RAST_COR.length; };
 const rastCor = n => RAST_COR[rastCorIdx(n)];
 /* térrea TR3Q2S: fachadas FC0 e FC1 (FCX) têm projeto de laje próprio; as demais usam o da FC2 */
-const rastVar = casa => (casa && casa.tipologia === 'TR3Q2S' && /^FC[01]$/i.test(String(casa.fachada || '').trim())) ? '|FCX' : '';
+const rastProj = casa => !casa ? '' : casa.projLaje ? casa.projLaje : casa.fachadaBI ? (/^FC ?[01]/i.test(casa.fachadaBI) ? 'FCX' : 'FC2') : (/^FC[01]$/i.test(String(casa.fachada || '').trim()) ? 'FCX' : 'FC2');
+const rastVar = casa => (casa && casa.tipologia === 'TR3Q2S' && rastProj(casa) === 'FCX') ? '|FCX' : '';
 const rastMapa = (casa, pav) => casa ? RAST_MAPAS[(casa.tipologia || '') + '|' + pav + rastVar(casa)] || RAST_MAPAS[(casa.tipologia || '') + '|' + pav] || null : null;
 const rastConcs = (casaId, pav) => L('conc').filter(k => k.casaId === casaId && k.pav === pav).sort((a, b) => String(b.data).localeCompare(String(a.data)));
 /* duração da concretagem: início e término registrados nos botões (ou, nas antigas, 1ª chegada/início de descarga e último fim de descarga dos caminhões) */
@@ -6758,16 +6759,16 @@ ACT.ktfXlsx = () => {
   saveFile('Kitificacao ' + TODAY() + '.xlsx', toXlsx([s1, s2, s3]));
 };
 
-/* kits por fachada: um kit com o campo "fachadas" (ex.: "FC0,FC1") vale só para casas dessas fachadas;
-   o kit sem "fachadas" da mesma tipologia e laje vale para as demais */
+/* kits por projeto de laje: um kit com o campo "fachadas" ("FCX" ou "FC2") vale só para as casas desse projeto.
+   Projeto da casa = FCX para fachada FC 0 / FC 1-x do BI de vendas, FC2 para FC 2-x (campo projLaje) */
 (function () {
   if (typeof kitFor !== 'function') return;
   const fachs = k => String(k.fachadas || '').split(/[,;]/).map(s => s.trim().toUpperCase()).filter(Boolean);
   window.kitFor = function (c, pav) {
     if (!c) return null;
     const cand = L('kit').filter(k => (!k.pav || k.pav === pav) && (!k.tipologias || String(k.tipologias).split(/[,;]/).map(s => s.trim()).includes(c.tipologia)));
-    const f = String(c.fachada || '').trim().toUpperCase();
-    return cand.find(k => fachs(k).length && f && fachs(k).includes(f)) || cand.find(k => !fachs(k).length) || null;
+    const g = typeof rastProj === 'function' ? rastProj(c) : ''; const f = String(c.fachada || '').trim().toUpperCase();
+    return cand.find(k => fachs(k).length && (fachs(k).includes(g) || (f && fachs(k).includes(f)))) || cand.find(k => !fachs(k).length) || cand[0] || null;
   };
 })();
 </script>
