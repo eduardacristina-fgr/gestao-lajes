@@ -3961,7 +3961,9 @@ async function saveFvsManual(old, v) {
 /* ---------- importação do Mobuss (Arquivo A) ---------- */
 const titleCase = t => String(t || '').toLowerCase().replace(/(^|\s)(\S)/g, (m, a, b) => a + b.toUpperCase());
 const hdrIdx = (row, names) => { const H = row.map(normT); const o = {}; for (const [k, n] of Object.entries(names)) { o[k] = H.findIndex(h => h === normT(n)); } return o; };
+function mobHdrFix(wb) { try { for (const n of wb.SheetNames) { const ws = wb.Sheets[n]; if (!ws || !ws['!ref']) continue; const rg = XLSX.utils.decode_range(ws['!ref']); for (let r = rg.s.r; r <= Math.min(rg.e.r, rg.s.r + 15); r++) for (let c = rg.s.c; c <= rg.e.c; c++) { const a = XLSX.utils.encode_cell({ r, c }); const x = ws[a]; if (x && typeof x.v === 'string' && /_/.test(x.v) && /[A-Za-zÀ-ú]_[A-Za-zÀ-ú]/.test(x.v)) { x.v = x.v.replace(/_/g, ' ').trim(); x.w = x.v; } } } } catch (e) { } return wb; } // Mobuss novo: cabeçalhos com "_" no lugar de espaço
 function parseMobuss(wb, arq) {
+  mobHdrFix(wb);
   let sh = null, rows = null, hi = -1;
   for (const n of wb.SheetNames) { const r = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: null, raw: true }); const i = r.findIndex(x => x && x.some(v => normT(v) === 'IDENTIFICADOR') && x.some(v => normT(v) === 'NOME DO FORMULARIO')); if (i >= 0) { sh = n; rows = r; hi = i; break; } }
   if (!sh) throw new Error('Não encontrei uma aba com as colunas "Identificador" e "Nome do Formulário".');
@@ -5457,6 +5459,7 @@ function apConsidera(f) {
 
 /* ---------- leitura do arquivo "Formulários Realizados" do Mobuss ---------- */
 function parseMobussHist(wb, arq) {
+  if (typeof mobHdrFix === 'function') mobHdrFix(wb);
   let sh = null, rows = null, hi = -1;
   for (const n of wb.SheetNames) { const r = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: null, raw: true }); const i = r.findIndex(x => x && x.some(v => normT(v) === 'IDENTIFICADOR') && x.some(v => normT(v) === 'NOME DO FORMULARIO')); if (i >= 0) { sh = n; rows = r; hi = i; break; } }
   if (!sh) throw new Error('Não encontrei a aba com as colunas "Identificador" e "Nome do Formulário" (arquivo de Formulários Realizados do Mobuss).');
