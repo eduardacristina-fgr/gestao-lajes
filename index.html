@@ -5157,7 +5157,7 @@ function medcHtml() {
 }
 /* lajes elegíveis: FVS encerrada, ainda não medidas (nem em boletim nem na medição importada) */
 function bmElegiveis(ate, excl) {
-  const out = []; fCasas().forEach(c => casaPavs(c).forEach(p => { const f = fvsEf(c.id, p); if (!f || f.status !== 'Encerrada') return; const b = bmDaLaje(c.id, p); if (b && b.id !== excl) return;
+  const out = []; fCasas().forEach(c => casaPavs(c).forEach(p => { const lib = (((S.cfg || {}).bmlib || {}).lib || {})[c.id + '_' + p]; const f0 = fvsEf(c.id, p); const f = f0 && f0.status === 'Encerrada' ? f0 : (lib && !lib.del ? { status: 'Encerrada', dEnc: '', emp: (f0 || {}).emp || '', lib: true } : null); if (!f || f.status !== 'Encerrada') return; const b = bmDaLaje(c.id, p); if (b && b.id !== excl) return;
     const m = lj(c.id, p).med; if (m && Number(m.qMed) > 0) return; const d = /^\d{4}-\d{2}-\d{2}$/.test(f.dEnc || '') ? f.dEnc : ''; if (d && ate && d > ate) return;
     out.push({ k: c.id + '_' + p, c, p, d, emp: f.emp || '' }); }));
   return out.sort((a, b) => String(a.d).localeCompare(b.d) || a.c.ident.localeCompare(b.c.ident, 'pt-BR', { numeric: true }));
