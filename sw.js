@@ -3,11 +3,11 @@
    - Bibliotecas e fontes: usa a cópia guardada e atualiza quando há rede.
    - Banco do Hydra (dados.hydra.fgr.com.br): nunca guardado aqui; o próprio
      sistema guarda os lançamentos no aparelho e sincroniza quando a rede volta. */
-const CACHE = 'gestao-lajes-v2';
+const CACHE = 'gestao-lajes-v3';
 const PAGINA = '/index.html';
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(['/', PAGINA])).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(['/', PAGINA, '/manifest.json', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/favicon.png'])).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
