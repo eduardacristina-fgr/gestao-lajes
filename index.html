@@ -300,7 +300,7 @@ th{background:light-dark(#eef1f5,#1b2430)}
   const MEM = {};          // MEM[col][id] = registro
   const PEND = {};         // "col/id" -> nº de alterações ainda não enviadas
   let filaN = 0;           // tamanho da fila
-  let temCache = false, baixouUmaVez = false, ultimoErro = '', enviando = false, baixando = false, ultimaSync = 0;
+  let temCache = false, baixouUmaVez = false, ultimoErro = '', enviando = false, baixando = false, ultimaSync = 0, enviandoDesde = 0, baixandoDesde = 0;
   const LIS = {};          // ouvintes por coleção
   const memCol = c => (MEM[c] = MEM[c] || {});
 
@@ -363,7 +363,7 @@ th{background:light-dark(#eef1f5,#1b2430)}
   }
 
   async function enviar() {
-    if (enviando || !IDB) return; enviando = true;
+    if ((enviando && Date.now() - enviandoDesde < 120000) || !IDB) return; enviando = true; enviandoDesde = Date.now();
     try {
       for (let volta = 0; volta < 500; volta++) {
         const lote = await tx(['outbox'], 'readonly', async t => {
@@ -386,7 +386,7 @@ th{background:light-dark(#eef1f5,#1b2430)}
   }
 
   async function baixar() {
-    if (baixando) return; baixando = true;
+    if (baixando && Date.now() - baixandoDesde < 120000) return; baixando = true; baixandoDesde = Date.now();
     try {
       let cursor = IDB ? await tx(['meta'], 'readonly', t => reqP(t.objectStore('meta').get('cursor'))) : null;
       const desde = cursor ? new Date(new Date(cursor).getTime() - 120000).toISOString() : '1970-01-01T00:00:00Z';
@@ -408,16 +408,29 @@ th{background:light-dark(#eef1f5,#1b2430)}
     } finally { baixando = false; }
   }
 
-  let rodando = false;
+  let rodando = false, rodandoDesde = 0;
   async function ciclo() {
-    if (rodando) return; rodando = true;
+    if (rodando && Date.now() - rodandoDesde < 120000) return; rodando = true; rodandoDesde = Date.now();
     try {
       if (navigator.onLine === false) { pintar(); return; }
-      await enviar(); await baixar();
+      let erroEnvio = null; try { await enviar(); } catch (e) { erroEnvio = e; }
+      await baixar(); // baixa as novidades mesmo que o envio da fila falhe ou demore
+      if (erroEnvio) throw erroEnvio;
     } catch (e) {
       console.warn('[Hydra]', e);
       ultimoErro = e.name === 'AbortError' || e instanceof TypeError ? 'sem conexão com o Hydra (rede FGR / VPN?)' : e.status === 406 || e.status === 404 ? 'o banco ainda não está liberado na API (aguarde ~5 min após rodar o SQL)' : (e.message || String(e));
     } finally { rodando = false; pintar(); }
+  }
+
+  /* ---------------- ver a fila (o que ainda não subiu) ---------------- */
+  async function verFila() {
+    if (!IDB || typeof modal !== 'function') return;
+    let ops = []; try { ops = await tx(['outbox'], 'readonly', t => reqP(t.objectStore('outbox').getAll())) || []; } catch (e) { ops = []; }
+    const casaDe = o => { const d = o.data || {}; const cid = d.casaId || (o.col === 'casa' || o.col === 'prog' ? o.id : ''); const c = cid && memCol('casa')[cid]; return c ? c.ident : ''; };
+    const g = {}; ops.forEach(o => { const k = o.col + '|' + o.id; const r = g[k] = g[k] || { col: o.col, id: o.id, n: 0, casa: casaDe(o), op: o.op }; r.n++; r.op = o.op; });
+    const lin = Object.values(g).sort((a, b) => a.col.localeCompare(b.col) || String(a.casa).localeCompare(String(b.casa), 'pt-BR', { numeric: true }));
+    const e = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    modal('Alterações esperando para subir', `<p class="small" style="margin:0 0 6px">${ops.length} alteração(ões) guardadas neste navegador${ultimoErro ? ' · último erro: <b>' + e(ultimoErro) + '</b>' : ''}. Elas sobem sozinhas quando o banco do Hydra responde (rede FGR/VPN). Não limpe os dados do navegador enquanto houver itens aqui.</p><div class="tbl" style="max-height:55vh;overflow:auto"><table class="compact"><thead><tr><th>Tipo</th><th>Casa</th><th>Registro</th><th>Operação</th><th class="n">Alterações</th></tr></thead><tbody>${lin.map(r => `<tr><td>${e(r.col)}</td><td>${e(r.casa) || '—'}</td><td class="small">${e(r.id)}</td><td>${r.op === 'del' ? 'exclusão' : r.op === 'merge' ? 'alteração' : 'gravação'}</td><td class="n">${r.n}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Fila vazia.</td></tr>'}</tbody></table></div>`, { wide: true, foot: '<button data-a="mclose">Fechar</button>' });
   }
 
   /* ---------------- selo de status ---------------- */
@@ -427,7 +440,7 @@ th{background:light-dark(#eef1f5,#1b2430)}
     if (!selo) {
       selo = document.createElement('div'); selo.id = 'hydraSelo'; selo.setAttribute('role', 'status');
       selo.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:9999;padding:7px 12px;border-radius:999px;font:600 13px/1.2 Barlow,system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.18);cursor:pointer;max-width:calc(100vw - 24px)';
-      selo.title = 'Clique para sincronizar agora'; selo.onclick = () => ciclo();
+      selo.title = 'Clique para sincronizar agora (com fila, mostra o que está esperando para subir)'; selo.onclick = () => { if (filaN) verFila(); ciclo(); };
       document.body.appendChild(selo);
     }
     let t, bg = '#2b8a3e';
@@ -483,9 +496,9 @@ th{background:light-dark(#eef1f5,#1b2430)}
           <h2 style="margin:0 0 6px;font-size:20px">Quem está lançando?</h2>
           <p style="margin:0 0 14px;color:#555;font-size:14px">Seu nome aparece no histórico das alterações. É pedido só uma vez neste aparelho.</p>
           <label style="display:block;font-weight:600;margin-bottom:4px" for="hyN">Nome</label>
-          <input id="hyN" required autocomplete="name" style="width:100%;box-sizing:border-box;padding:9px;border:1px solid #bbb;border-radius:6px;font:inherit;margin-bottom:10px">
+          <input id="hyN" required autocomplete="name" style="width:100%;box-sizing:border-box;padding:9px;border:1px solid #132f4a;border-radius:6px;font:inherit;margin-bottom:10px;background:#1f3d5c;color:#fff;-webkit-text-fill-color:#fff;caret-color:#fff">
           <label style="display:block;font-weight:600;margin-bottom:4px" for="hyE">E-mail FGR (opcional)</label>
-          <input id="hyE" type="email" autocomplete="email" style="width:100%;box-sizing:border-box;padding:9px;border:1px solid #bbb;border-radius:6px;font:inherit;margin-bottom:16px">
+          <input id="hyE" type="email" autocomplete="email" style="width:100%;box-sizing:border-box;padding:9px;border:1px solid #132f4a;border-radius:6px;font:inherit;margin-bottom:16px;background:#1f3d5c;color:#fff;-webkit-text-fill-color:#fff;caret-color:#fff">
           <button style="width:100%;padding:10px;border:0;border-radius:6px;background:#d14848;color:#fff;font:600 15px Barlow,system-ui,sans-serif;cursor:pointer">Entrar</button></form>`;
         document.body.appendChild(d);
         setTimeout(() => d.querySelector('#hyN').focus(), 30);
