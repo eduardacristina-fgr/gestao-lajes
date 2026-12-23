@@ -6874,7 +6874,7 @@ ACT.ktfVerKit = t => { const k = S.kit[t.dataset.k]; if (!k) return; const g = t
   if (typeof VIEWS === 'undefined' || !VIEWS.dash || VIEWS.dash.__kpiClick) return;
   const orig = VIEWS.dash.html; VIEWS.dash.__kpiClick = true;
   VIEWS.dash.html = function () { const h = orig.apply(this, arguments);
-    return String(h).replace(/<div class="kpi([^"]*)"><span>([^<]*)<\/span>/g, (m, cl, t) => `<div class="kpi${cl}" data-a="dashK" data-k="${t}" role="button" tabindex="0" title="Clique para ver a lista" style="cursor:pointer"><span>${t} <span class="mute small">🔍</span></span>`); };
+    return String(h).replace(/<div class="kpi([^"]*)"><span>([^<]*)<\/span>/g, (m, cl, t) => `<div class="kpi${/^Avanço físico/.test(t) ? cl.replace(/\bacc\b/, '') : cl}" data-a="dashK" data-k="${t}" role="button" tabindex="0" title="Clique para ver a lista" style="cursor:pointer"><span>${t}</span>`); };
   try { if (document.querySelector('.kpis') && !document.querySelector('[data-a="dashK"]') && /^#?(dash)?$/.test(location.hash.replace('#', '').split('-')[0] || '')) render(); } catch (e) { } };
   kpiWrap(); setTimeout(kpiWrap, 0); window.addEventListener('load', kpiWrap);
 })();
@@ -6921,7 +6921,7 @@ ACT.dashK = t => { const k = t.dataset.k || ''; const cs = fCasas(); const ord =
 </script>
 <script>if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(function () {});
 (function () { /* PWA: botão "Instalar app" quando o navegador permitir */
-  var ev = null; function btn() { var b = document.getElementById('pwaInst'); if (b) return b; b = document.createElement('button'); b.id = 'pwaInst'; b.type = 'button'; b.textContent = '⬇ Instalar app'; b.title = 'Instalar o Gestão de Lajes neste aparelho'; b.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:9999;background:#f5a623;color:#132f4a;border:0;border-radius:22px;padding:10px 16px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer'; b.onclick = function () { if (!ev) return; ev.prompt(); ev.userChoice.finally(function () { ev = null; b.remove(); }); }; document.body.appendChild(b); return b; }
+  var ev = null; function btn() { var b = document.getElementById('pwaInst'); if (b) return b; b = document.createElement('button'); b.id = 'pwaInst'; b.type = 'button'; b.textContent = '⬇ Instalar app'; b.title = 'Instalar o Gestão de Lajes neste aparelho'; b.style.cssText = 'position:fixed;right:12px;bottom:58px;z-index:9999;background:#f5a623;color:#132f4a;border:0;border-radius:22px;padding:10px 16px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer'; b.onclick = function () { if (!ev) return; ev.prompt(); ev.userChoice.finally(function () { ev = null; b.remove(); }); }; document.body.appendChild(b); return b; }
   window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); ev = e; if (document.body) btn(); else document.addEventListener('DOMContentLoaded', btn); });
   window.addEventListener('appinstalled', function () { var b = document.getElementById('pwaInst'); if (b) b.remove(); });
 })();
