@@ -6868,6 +6868,54 @@ ACT.ktfVerKit = t => { const k = S.kit[t.dataset.k]; if (!k) return; const g = t
   modal(`Kit — ${esc(tip || '')} · laje ${esc(pav || k.pav || '')}`, `<p class="small" style="margin:0 0 6px"><b>${esc(k.nome || k.id)}</b>${k.fachadas ? ' · fachadas ' + esc([].concat(k.fachadas).join(', ')) : ''} · ${its.length} itens · quantidades por laje${meses.length ? ' e totais pelas lajes previstas em cada mês' : ''}.</p>
     <div class="tbl" style="max-height:65vh;overflow:auto"><table class="compact"><thead><tr><th>Material</th><th>Un</th><th class="n">Por laje</th>${meses.map(m => `<th class="n">${ktfMesNome(m)}<div class="mute small">${nl[m] || 0} laje(s)</div></th>`).join('')}<th class="n">Total</th></tr></thead><tbody>${body || `<tr><td colspan="${4 + meses.length}" class="empty">Kit sem itens.</td></tr>`}</tbody></table></div>`, { wide: true });
   return false; };
+
+/* ===== Painel geral: clicar em cada cartão abre a lista que forma o número ===== */
+(function () { const kpiWrap = () => {
+  if (typeof VIEWS === 'undefined' || !VIEWS.dash || VIEWS.dash.__kpiClick) return;
+  const orig = VIEWS.dash.html; VIEWS.dash.__kpiClick = true;
+  VIEWS.dash.html = function () { const h = orig.apply(this, arguments);
+    return String(h).replace(/<div class="kpi([^"]*)"><span>([^<]*)<\/span>/g, (m, cl, t) => `<div class="kpi${cl}" data-a="dashK" data-k="${t}" role="button" tabindex="0" title="Clique para ver a lista" style="cursor:pointer"><span>${t} <span class="mute small">🔍</span></span>`); };
+  try { if (document.querySelector('.kpis') && !document.querySelector('[data-a="dashK"]') && /^#?(dash)?$/.test(location.hash.replace('#', '').split('-')[0] || '')) render(); } catch (e) { } };
+  kpiWrap(); setTimeout(kpiWrap, 0); window.addEventListener('load', kpiWrap);
+})();
+function dashLista(titulo, cols, rows, nota) {
+  modal(esc(titulo), `${nota ? `<p class="small" style="margin:0 0 6px">${nota}</p>` : ''}<p class="mute small" style="margin:0 0 6px">${rows.length} registro(s)${rows.length && rows[0].cid ? ' · clique na casa para abrir' : ''}.</p>
+  <div class="tbl" style="max-height:65vh;overflow:auto"><table class="compact"><thead><tr>${cols.map(c => `<th${c.n ? ' class="n"' : ''}>${esc(c.l)}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.map(r => `<tr>${cols.map((c, i) => { const v = r.v[i]; const cel = v == null || v === '' ? '—' : (c.raw ? v : esc(String(v))); return `<td${c.n ? ' class="n"' : ''}>${i === 0 && r.cid ? `<button type="button" class="linkb" data-a="dashGo" data-casa="${esc(r.cid)}"><b>${cel}</b></button>` : cel}</td>`; }).join('')}</tr>`).join('') : `<tr><td colspan="${cols.length}" class="empty">Nada para mostrar.</td></tr>`}</tbody></table></div>`, { wide: true });
+}
+ACT.dashGo = t => { closeModal(); ACT.go({ dataset: { m: 'his', casa: t.dataset.casa } }); };
+ACT.dashK = t => { const k = t.dataset.k || ''; const cs = fCasas(); const ord = (a, b) => String(a.c.ident).localeCompare(String(b.c.ident), 'pt-BR', { numeric: true });
+  const casaRows = f => cs.map(c => ({ c, i: casaInfo(c) })).filter(f).sort(ord).map(x => ({ cid: x.c.id, v: [x.c.ident, x.c.tipologia || '', x.i.st || '', x.i.pct != null ? pct(x.i.pct, 0) : '', br(x.i.iniReal) || '', br(x.i.fimReal || x.i.prevFim) || ''] }));
+  const cCols = [{ l: 'Casa' }, { l: 'Tipologia' }, { l: 'Situação' }, { l: 'Avanço', n: 1 }, { l: 'Início real' }, { l: 'Fim real / previsto' }];
+  const mPav = k.match(/^Laje (Superior|Cobertura)/); const cm = TODAY().slice(0, 7); const fimM = fimMes(cm);
+  if (k === 'Casas cadastradas') return dashLista(k, cCols, casaRows(() => true));
+  if (k === 'Em execução') return dashLista(k, cCols, casaRows(x => x.i.st === 'Em execução'));
+  if (k === 'Concluídas') return dashLista(k, cCols, casaRows(x => x.i.st === 'Concluída'));
+  if (mPav && /terminadas × meta/.test(k)) { const p = mPav[1]; const rows = L('casa').filter(c => casaPavs(c).includes(p)).map(c => ({ c, d: lajeDatas(c, p) })).filter(x => x.d.fim && x.d.fim <= fimM).sort((a, b) => String(b.d.fim).localeCompare(a.d.fim) || ord(a, b)).map(x => ({ cid: x.c.id, v: [x.c.ident, x.c.tipologia || '', br(x.d.ini) || '', br(x.d.fim)] }));
+    return dashLista(k, [{ l: 'Casa' }, { l: 'Tipologia' }, { l: 'Início da laje' }, { l: 'Laje terminada' }], rows, `Lajes ${p.toLowerCase()} terminadas até ${br(fimM)}, as mais recentes primeiro.`); }
+  if (mPav && /falta para a meta/.test(k)) { const p = mPav[1]; const all = L('casa').filter(c => casaPavs(c).includes(p)).map(c => ({ c, d: lajeDatas(c, p) }));
+    const feitas = all.filter(x => x.d.fim && x.d.fim.slice(0, 7) === cm).sort(ord).map(x => ({ cid: x.c.id, v: [x.c.ident, x.c.tipologia || '', 'Terminada no mês', br(x.d.ini) || '', br(x.d.fim)] }));
+    const andam = all.filter(x => x.d.ini && !x.d.fim).sort(ord).map(x => ({ cid: x.c.id, v: [x.c.ident, x.c.tipologia || '', 'Em andamento', br(x.d.ini), ''] }));
+    return dashLista(k, [{ l: 'Casa' }, { l: 'Tipologia' }, { l: 'Situação' }, { l: 'Início' }, { l: 'Terminada' }], feitas.concat(andam), `Lajes ${p.toLowerCase()} terminadas em ${mesLbl(cm)} e as que estão em andamento (podem entrar na meta do mês).`); }
+  if (k === 'Avanço físico geral') { const rows = []; ['Superior', 'Cobertura'].forEach(p => L('casa').filter(c => casaPavs(c).includes(p)).forEach(c => { const d = lajeDatas(c, p); if (d.fim) rows.push({ cid: c.id, c, v: [c.ident, p, c.tipologia || '', br(d.fim)] }); })); rows.sort((a, b) => ord(a, b) || a.v[1].localeCompare(b.v[1]));
+    return dashLista(k, [{ l: 'Casa' }, { l: 'Laje' }, { l: 'Tipologia' }, { l: 'Terminada' }], rows, 'Lajes terminadas (Superior e Cobertura) que contam para o avanço.'); }
+  if (k === 'Média de dias por etapa') { const rows = ETAPAS().map(e => ({ e, s: durStats(e.id) })).filter(x => x.s.n).map(x => ({ v: [x.e.nome, x.e.pav || '', x.s.n, nf(x.s.avg, 1)] }));
+    return dashLista(k, [{ l: 'Etapa' }, { l: 'Laje' }, { l: 'Registros', n: 1 }, { l: 'Média (dias úteis)', n: 1 }], rows); }
+  if (k === 'Ciclo médio da laje') { const rows = []; cs.forEach(c => casaPavs(c).forEach(p => { const l = lajeInfo(c, p); if (l && l.rIni && l.concData && !pe(c.id, l.xs[0].e.id).imp) rows.push({ cid: c.id, c, v: [c.ident, p, br(l.rIni), br(l.concData), spanW(l.rIni, l.concData)] }); })); rows.sort(ord);
+    return dashLista(k, [{ l: 'Casa' }, { l: 'Laje' }, { l: 'Início' }, { l: 'Concretagem' }, { l: 'Dias úteis', n: 1 }], rows); }
+  if (k === 'Concreto previsto × real') { const ids = new Set(cs.map(c => c.id)); const rows = CONC().filter(x => !x.casaId || ids.has(x.casaId)).sort((a, b) => String(b.data).localeCompare(a.data)).map(x => { const c = S.casa[x.casaId]; const dv = x.vPrev ? (x.vReal - x.vPrev) / x.vPrev : null; return { cid: c ? x.casaId : '', v: [c ? c.ident : '', x.pav || '', br(x.data), x.vPrev != null ? nf(x.vPrev, 2) : '', x.vReal != null ? nf(x.vReal, 2) : '', dv != null ? pct(dv, 1) : ''] }; });
+    return dashLista(k, [{ l: 'Casa' }, { l: 'Laje' }, { l: 'Data' }, { l: 'Previsto (m³)', n: 1 }, { l: 'Real (m³)', n: 1 }, { l: 'Desvio', n: 1 }], rows, 'Concretagens lançadas, as mais recentes primeiro.'); }
+  if (/^FVS/.test(k)) { const rows = []; cs.forEach(c => casaPavs(c).forEach(p => { const f = fvsEf(c.id, p); if (f && f.status) rows.push({ cid: c.id, c, v: [c.ident, p, f.status, br(f.dAb) || '', br(f.dEnc) || '', f.emp || ''] }); })); const o = { Aberta: 0, Preenchida: 1, Encerrada: 2 }; rows.sort((a, b) => (o[a.v[2]] ?? 9) - (o[b.v[2]] ?? 9) || ord(a, b));
+    return dashLista(k, [{ l: 'Casa' }, { l: 'Laje' }, { l: 'Situação' }, { l: 'Abertura' }, { l: 'Encerramento' }, { l: 'Empresa' }], rows, 'Abertas primeiro, depois preenchidas e encerradas.'); }
+  if (k === 'Medições pendentes') { const rows = []; cs.forEach(c => casaPavs(c).forEach(p => { if (medSt(c.id, p) === 'A medir') { const l = lajeInfo(c, p); rows.push({ cid: c.id, c, v: [c.ident, p, c.tipologia || '', br(l && l.concData) || ''] }); } })); rows.sort(ord);
+    return dashLista(k, [{ l: 'Casa' }, { l: 'Laje' }, { l: 'Tipologia' }, { l: 'Concretagem' }], rows); }
+  if (k === 'Alertas de escoramento') { const rows = escoras().filter(e => e.st === 'Prazo atingido' || e.st === 'Próxima').map(e => { const r = e.k || {}; const c = S.casa[r.casaId]; return { cid: c ? r.casaId : '', c: c || { ident: '' }, v: [c ? c.ident : '', r.pav || '', e.nome || '', br(r.data) || '', br(e.prev) || '', e.st] }; }).sort((a, b) => String(a.v[4]).localeCompare(b.v[4]) || ord(a, b));
+    return dashLista(k, [{ l: 'Casa' }, { l: 'Laje' }, { l: 'Retirada' }, { l: 'Concretagem' }, { l: 'Prevista' }, { l: 'Situação' }], rows); }
+  if (/^Custo lajes/.test(k)) { const rows = orcItens().filter(i => i.laje).map(i => ({ v: [i.cod || '', i.serv || i.desc || '', i.un || '', nf(i.qtd, 2), brl(i.tot), i.vMed ? brl(i.vMed) : ''] }));
+    return dashLista(k, [{ l: 'Código' }, { l: 'Serviço' }, { l: 'Un' }, { l: 'Qtd. orçada', n: 1 }, { l: 'Orçado', n: 1 }, { l: 'Medido', n: 1 }], rows); }
+  if (k === 'Baixas de kits') { const rows = MOV().filter(m => m.tipo === 'baixa' && !m.estornada).map(m => { const c = S.casa[m.casaId]; return { cid: c ? m.casaId : '', v: [c ? c.ident : '', m.pav || '', br(m.data), (S.kit[m.kitId] || {}).nome || m.kitId || '', (m.itens || []).length] }; });
+    return dashLista(k, [{ l: 'Casa' }, { l: 'Laje' }, { l: 'Data' }, { l: 'Kit' }, { l: 'Itens', n: 1 }], rows); }
+  toast('Sem lista detalhada para este cartão.');
+};
 </script>
 <script>boot();
 </script>
