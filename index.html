@@ -6798,7 +6798,7 @@ function kitifHtmlFull() {
   const totMes = m => sum(gk, g => grupos[g][m] || 0); const totPav = (p, m) => sum(gk.filter(g => g.split('|')[1] === p), g => grupos[g][m] || 0);
   const kitDe = g => S.kit[g.split('|')[2]] || null;
   const fmt = (v, un) => nf(v, /UN/i.test(un || '') ? 0 : 2);
-  const mats = Object.keys(mat).map(id => S.mat[id] ? S.mat[id] : { id, nome: id, un: '' }).sort((a, b) => String(a.grupo || 'zz').localeCompare(String(b.grupo || 'zz')) || String(a.nome).localeCompare(String(b.nome), 'pt-BR', { numeric: true }));
+  const mats = [...new Set([...Object.keys(mat), ...L('kit').flatMap(k => (k.itens || []).map(i => i.matId))])].map(id => S.mat[id] ? S.mat[id] : { id, nome: id, un: '' }).sort((a, b) => String(a.grupo || 'zz').localeCompare(String(b.grupo || 'zz')) || String(a.nome).localeCompare(String(b.nome), 'pt-BR', { numeric: true }));
   const vigM = id => { const m = S.mat[id]; return m && m.comp ? m.comp : null; };
   return `<div class="card"><div class="row" style="gap:8px;flex-wrap:wrap"><h2 style="margin:0">Kitificação — previsão de kits de laje</h2><span class="sp"></span>
     <label class="small">Meses <select data-c="ktfMeses">${[3, 6, 9, 12].map(n => `<option ${n === KTF.meses ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
@@ -6961,9 +6961,9 @@ function kitifHtml() {
       if (!tira.size) return; const n0 = hs.length;
       tb.querySelectorAll('tr').forEach(tr => { const cs = [...tr.children]; if (cs.length === n0) { cs.forEach((td, i) => { if (tira.has(i)) td.remove(); }); } else if (cs.length === 1 && +cs[0].colSpan === n0) cs[0].colSpan = n0 - tira.size; else if (cs.length === 1 && cs[0].colSpan > 1) cs[0].colSpan = Math.max(1, cs[0].colSpan - tira.size); });
       // linhas sem nenhum valor no mês (materiais) ficam escondidas
-      if (k === 'kits') tb.querySelectorAll('tbody tr').forEach(tr => { const cs = [...tr.children]; const v = cs[cs.length - 1]; if (cs.length > 1 && v && !v.textContent.trim()) tr.remove(); });
-      if (k === 'geral') tb.querySelectorAll('tbody tr').forEach(tr => { if (tr.classList.contains('ktf-grp')) return; const cs = [...tr.children]; const v = cs[cs.length - 1]; if (v && !v.textContent.trim()) tr.remove(); });
-      if (k === 'geral') tb.querySelectorAll('tbody tr.ktf-grp').forEach(g => { const nx = g.nextElementSibling; if (!nx || nx.classList.contains('ktf-grp')) g.remove(); });
+      tb.querySelectorAll('tbody tr').forEach(tr => { if (tr.classList.contains('ktf-grp')) return; const cs = [...tr.children]; const v = cs[cs.length - 1]; if (cs.length > 1 && v && !v.textContent.trim()) { v.innerHTML = '<span class="mute">0</span>'; tr.style.opacity = '.6'; } });
+      
+      
     }); });
     ['semanas', 'pulmao'].forEach(k => { const c = sec[k]; if (!c) return; c.querySelectorAll('tbody tr').forEach(tr => { const t = (tr.children[0] || {}).textContent || ''; if (!t.trim().startsWith(nomeSel)) tr.remove(); }); });
   }
@@ -6993,7 +6993,7 @@ function kitifHtml() {
   window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); ev = e; if (document.body) btn(); else document.addEventListener('DOMContentLoaded', btn); });
   window.addEventListener('appinstalled', function () { var b = document.getElementById('pwaInst'); if (b) b.remove(); });
 })();
-(function () { var V = '30/12/2026 11:53'; window.APP_VERSAO = V; function por() { var w = document.getElementById('who'); if (!w || document.getElementById('appVer')) return; var d = document.createElement('div'); d.id = 'appVer'; d.style.cssText = 'font-size:11px;opacity:.7;margin-top:6px'; d.textContent = 'Versão do app: ' + V; w.parentNode.insertBefore(d, w.nextSibling); } if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', por); else por(); setTimeout(por, 3000); })();
+(function () { var V = '30/12/2026 15:20'; window.APP_VERSAO = V; function por() { var w = document.getElementById('who'); if (!w || document.getElementById('appVer')) return; var d = document.createElement('div'); d.id = 'appVer'; d.style.cssText = 'font-size:11px;opacity:.7;margin-top:6px'; d.textContent = 'Versão do app: ' + V; w.parentNode.insertBefore(d, w.nextSibling); } if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', por); else por(); setTimeout(por, 3000); })();
 (function () { /* Atualização: avisa quando há versão nova do site e atualiza com um toque */
   var tag0 = null, avisado = false;
   function faixa() { if (avisado || !document.body) return; avisado = true; var b = document.createElement('button'); b.type = 'button'; b.id = 'novaVersao'; b.textContent = '🔄 Nova versão — atualiza sozinho ao terminar o que está fazendo (ou toque aqui)'; b.style.cssText = 'position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:10001;background:#132f4a;color:#fff;border:2px solid #f5a623;border-radius:22px;padding:10px 18px;font-weight:700;box-shadow:0 4px 16px rgba(0,0,0,.3);cursor:pointer;max-width:calc(100vw - 24px)'; b.onclick = function () { b.textContent = 'Atualizando…'; location.reload(); }; document.body.appendChild(b); }
