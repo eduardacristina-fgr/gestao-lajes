@@ -6830,7 +6830,7 @@ function kitifHtmlFull() {
       <div class="tbl"><table class="compact"><thead><tr><th>Mês · semana</th><th class="n">Superiores: meta</th><th class="n">+ pulmão</th><th class="n">= total</th><th class="n">Coberturas: meta</th><th class="n">+ pulmão</th><th class="n">= total</th></tr></thead><tbody>
       ${meses.map(m => [1, 2, 3, 4].map(w => `<tr><td>${ktfMesNome(m)} · semana ${w}</td><td class="n">${KTF.meta.Superior}</td><td class="n">${inp(m, w, 'Superior')}</td><td class="n">${KTF.meta.Superior + ktfPul(m, w, 'Superior')}</td><td class="n">${KTF.meta.Cobertura}</td><td class="n">${inp(m, w, 'Cobertura')}</td><td class="n">${KTF.meta.Cobertura + ktfPul(m, w, 'Cobertura')}</td></tr>`).join('') + `<tr style="background:#f1f3f5;font-weight:600"><td><b>Total ${ktfMesNome(m)}</b></td><td class="n">${P.simInfo[m].Superior.meta}</td><td class="n">${P.simInfo[m].Superior.pul}</td><td class="n">${tot(m, 'Superior')}</td><td class="n">${P.simInfo[m].Cobertura.meta}</td><td class="n">${P.simInfo[m].Cobertura.pul}</td><td class="n">${tot(m, 'Cobertura')}</td></tr>`).join('')}
       </tbody></table></div></div>`; })() : ''}
-  ${KTF.modo !== 'crono' ? (() => { const ws = {}; P.alvo.filter(x => x.sem && meses.includes(x.mes)).forEach(x => { const k = x.mes + '|' + x.sem; (ws[k] = ws[k] || []).push(x); }); const ks = Object.keys(ws).sort().slice(0, 12);
+  ${KTF.modo !== 'crono' ? (() => { const ws = {}; P.alvo.filter(x => x.sem && meses.includes(x.mes)).forEach(x => { const k = x.mes + '|' + x.sem; (ws[k] = ws[k] || []).push(x); }); const ks = Object.keys(ws).sort();
     const ab = t => String(t || '').replace('SB4Q3S', 'SB4').replace('SB3Q2S', 'SB3').replace('TR3Q2S', 'TR');
     return `<div class="card"><h2>Lajes por semana <span class="small mute" style="font-weight:400">(4 semanas por mês, ${KTF.meta.Superior} superiores + ${KTF.meta.Cobertura} coberturas por semana, na ordem de entrega)</span></h2><div class="tbl"><table class="compact"><thead><tr><th>Mês · semana</th><th>Superiores</th><th>Coberturas</th></tr></thead><tbody>${ks.map(w => { const [m, sw] = w.split('|'); const l = ws[w].sort((a, b) => (+a.c.seqPlan || 0) - (+b.c.seqPlan || 0)); const f = p => { const a = l.filter(x => x.p === p); return a.length ? `<b>${a.length}</b> · ` + a.map(x => `<span title="nº de entrega ${esc(String(x.c.seqPlan ?? ''))} · ${esc(x.c.tipologia || '')}${x.pul ? ' · pulmão' : ''}"${x.pul ? ' style="background:#fff3bf;border-radius:4px;padding:0 3px"' : ''}>${esc(x.c.ident)} <span class="mute">${esc(ab(x.c.tipologia))}</span>${x.pul ? ' <b>P</b>' : ''}</span>`).join(', ') : '<span class="mute">—</span>'; };
       return `<tr><td>${ktfMesNome(m)} · semana ${sw}</td><td class="small">${f('Superior')}</td><td class="small">${f('Cobertura')}</td></tr>`; }).join('')}</tbody></table></div><p class="mute small">SB4 = SB4Q3S · SB3 = SB3Q2S · TR = térrea TR3Q2S. No mês atual, as primeiras semanas já estão ocupadas pelas lajes feitas ou em execução. <span style="background:#fff3bf;padding:0 3px">P</span> = laje do pulmão.</p></div>`; })() : ''}
@@ -6937,6 +6937,7 @@ ACT.dashK = t => { const k = t.dataset.k || ''; const cs = fCasas(); const ord =
 /* ===== Kitificação: layout limpo (abas, explicações recolhidas) ===== */
 const KTF_ABAS = [['kits', 'Kits por mês'], ['geral', 'Materiais por mês'], ['semanas', 'Lajes por semana'], ['pulmao', 'Pulmão']];
 ACT.ktfAba = t => { KTF.aba = t.dataset.k; render(); };
+ACT.ktfMesSel = t => { KTF.mesSel = t.dataset.k; render(); };
 function kitifHtml() {
   const full = kitifHtmlFull(); const d = document.createElement('div'); d.innerHTML = full;
   const cards = [...d.children].filter(x => x.classList && x.classList.contains('card')); if (!cards.length) return full;
@@ -6949,8 +6950,27 @@ function kitifHtml() {
   // ajustes da previsão (modo, meta, incluir em execução) recolhidos; ficam à vista só Meses e Excel
   const barra = head.querySelector(':scope > .row'); if (barra) { const aj = [...barra.querySelectorAll('label')].filter(l => l.querySelector('[data-c="ktfModo"],[data-c="ktfMetaS"],[data-c="ktfExec"]')); if (aj.length) { const det = document.createElement('details'); det.className = 'ktf-info ktf-aj'; det.innerHTML = '<summary>⚙ Ajustes da previsão (meta semanal: ' + KTF.meta.Superior + ' superiores + ' + KTF.meta.Cobertura + ' coberturas)</summary>'; const box = document.createElement('div'); box.className = 'row'; box.style.cssText = 'gap:10px;flex-wrap:wrap;margin-top:8px'; aj.forEach(l => box.appendChild(l)); det.appendChild(box); barra.after(det); } }
   Object.values(sec).forEach(c => { if (!c) return; c.querySelectorAll(':scope > p.mute').forEach(p => { const det = document.createElement('details'); det.className = 'ktf-info'; det.innerHTML = '<summary>Observações</summary>'; p.replaceWith(det); det.appendChild(p); }); const t = c.querySelector('h2'); if (t) t.remove(); });
+  // um mês por vez: escolhe o mês e esconde as colunas/linhas dos outros meses
+  let meses = []; try { meses = ktfPlano().meses; } catch (e) { meses = []; }
+  if (!KTF.mesSel || (KTF.mesSel !== 'todos' && !meses.includes(KTF.mesSel))) KTF.mesSel = meses[0] || 'todos';
+  const so = KTF.mesSel !== 'todos'; const nomeSel = so ? ktfMesNome(KTF.mesSel) : '';
+  if (so) {
+    const outros = new Set(meses.filter(m => m !== KTF.mesSel).map(ktfMesNome));
+    ['kits', 'geral'].forEach(k => { const c = sec[k]; if (!c) return; c.querySelectorAll('table').forEach(tb => {
+      const hr = tb.querySelector('thead tr'); if (!hr) return; const hs = [...hr.children]; const tira = new Set(); hs.forEach((th, i) => { const t = th.textContent.trim(); if (outros.has(t) || t === 'Total') tira.add(i); });
+      if (!tira.size) return; const n0 = hs.length;
+      tb.querySelectorAll('tr').forEach(tr => { const cs = [...tr.children]; if (cs.length === n0) { cs.forEach((td, i) => { if (tira.has(i)) td.remove(); }); } else if (cs.length === 1 && +cs[0].colSpan === n0) cs[0].colSpan = n0 - tira.size; else if (cs.length === 1 && cs[0].colSpan > 1) cs[0].colSpan = Math.max(1, cs[0].colSpan - tira.size); });
+      // linhas sem nenhum valor no mês (materiais) ficam escondidas
+      if (k === 'kits') tb.querySelectorAll('tbody tr').forEach(tr => { const cs = [...tr.children]; const v = cs[cs.length - 1]; if (cs.length > 1 && v && !v.textContent.trim()) tr.remove(); });
+      if (k === 'geral') tb.querySelectorAll('tbody tr').forEach(tr => { if (tr.classList.contains('ktf-grp')) return; const cs = [...tr.children]; const v = cs[cs.length - 1]; if (v && !v.textContent.trim()) tr.remove(); });
+      if (k === 'geral') tb.querySelectorAll('tbody tr.ktf-grp').forEach(g => { const nx = g.nextElementSibling; if (!nx || nx.classList.contains('ktf-grp')) g.remove(); });
+    }); });
+    ['semanas', 'pulmao'].forEach(k => { const c = sec[k]; if (!c) return; c.querySelectorAll('tbody tr').forEach(tr => { const t = (tr.children[0] || {}).textContent || ''; if (!t.trim().startsWith(nomeSel)) tr.remove(); }); });
+  }
+  const barMes = meses.length ? `<div class="ktf-meses">${meses.map(m => `<button type="button" class="${m === KTF.mesSel ? 'on' : ''}" data-a="ktfMesSel" data-k="${m}">${ktfMesNome(m)}</button>`).join('')}<button type="button" class="${KTF.mesSel === 'todos' ? 'on' : ''}" data-a="ktfMesSel" data-k="todos">Todos os meses</button></div>` : '';
   const abas = KTF_ABAS.filter(([k]) => sec[k]); if (!abas.some(([k]) => k === KTF.aba)) KTF.aba = abas.length ? abas[0][0] : '';
-  const nav = `<div class="ktf-abas" role="tablist">${abas.map(([k, l]) => `<button type="button" role="tab" aria-selected="${k === KTF.aba}" class="${k === KTF.aba ? 'on' : ''}" data-a="ktfAba" data-k="${k}">${l}</button>`).join('')}</div>`;
+  const rot = (k, l) => so ? l.replace('por mês', 'de ' + nomeSel).replace('por semana', 'por semana · ' + nomeSel).replace(/^Pulmão$/, 'Pulmão · ' + nomeSel) : l;
+  const nav = `<div class="ktf-abas" role="tablist">${abas.map(([k, l0]) => { const l = rot(k, l0); return `<button type="button" role="tab" aria-selected="${k === KTF.aba}" class="${k === KTF.aba ? 'on' : ''}" data-a="ktfAba" data-k="${k}">${l}</button>`; }).join('')}</div>`;
   const atual = sec[KTF.aba]; if (atual) atual.classList.add('ktf-sec');
   return `<style>
     .ktf-abas{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 10px}
@@ -6959,7 +6979,10 @@ function kitifHtml() {
     .ktf-info{margin-top:8px}.ktf-info summary{cursor:pointer;color:var(--mute);font-size:13px}.ktf-info p{margin:6px 0 0}
     .ktf-sec{padding-top:12px}.ktf-sec table thead th{position:sticky;top:0;z-index:1;background:var(--card)}
     .ktf-grp td{background:light-dark(#eef2f6,#22303d);font-weight:700;font-size:12px;text-transform:uppercase;letter-spacing:.4px;padding-top:8px}
-    </style>${head.outerHTML}${nav}${atual ? atual.outerHTML : ''}`;
+    .ktf-meses{display:flex;gap:4px;flex-wrap:wrap;margin:0 0 10px;padding:6px;background:var(--card);border:1px solid var(--line);border-radius:10px}
+    .ktf-meses button{border:0;background:transparent;color:inherit;border-radius:7px;padding:6px 12px;font-weight:600;cursor:pointer}
+    .ktf-meses button.on{background:#f5a623;color:#132f4a}
+    </style>${head.outerHTML}${barMes}${nav}${atual ? atual.outerHTML : ''}`;
 }
 </script>
 <script>boot();
@@ -6970,7 +6993,7 @@ function kitifHtml() {
   window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); ev = e; if (document.body) btn(); else document.addEventListener('DOMContentLoaded', btn); });
   window.addEventListener('appinstalled', function () { var b = document.getElementById('pwaInst'); if (b) b.remove(); });
 })();
-(function () { var V = '30/12/2026 10:05'; window.APP_VERSAO = V; function por() { var w = document.getElementById('who'); if (!w || document.getElementById('appVer')) return; var d = document.createElement('div'); d.id = 'appVer'; d.style.cssText = 'font-size:11px;opacity:.7;margin-top:6px'; d.textContent = 'Versão do app: ' + V; w.parentNode.insertBefore(d, w.nextSibling); } if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', por); else por(); setTimeout(por, 3000); })();
+(function () { var V = '30/12/2026 11:53'; window.APP_VERSAO = V; function por() { var w = document.getElementById('who'); if (!w || document.getElementById('appVer')) return; var d = document.createElement('div'); d.id = 'appVer'; d.style.cssText = 'font-size:11px;opacity:.7;margin-top:6px'; d.textContent = 'Versão do app: ' + V; w.parentNode.insertBefore(d, w.nextSibling); } if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', por); else por(); setTimeout(por, 3000); })();
 (function () { /* Atualização: avisa quando há versão nova do site e atualiza com um toque */
   var tag0 = null, avisado = false;
   function faixa() { if (avisado || !document.body) return; avisado = true; var b = document.createElement('button'); b.type = 'button'; b.id = 'novaVersao'; b.textContent = '🔄 Nova versão — atualiza sozinho ao terminar o que está fazendo (ou toque aqui)'; b.style.cssText = 'position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:10001;background:#132f4a;color:#fff;border:2px solid #f5a623;border-radius:22px;padding:10px 18px;font-weight:700;box-shadow:0 4px 16px rgba(0,0,0,.3);cursor:pointer;max-width:calc(100vw - 24px)'; b.onclick = function () { b.textContent = 'Atualizando…'; location.reload(); }; document.body.appendChild(b); }
